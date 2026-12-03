@@ -178,6 +178,7 @@ export default function App() {
   const [activeStatementStaffId, setActiveStatementStaffId] = useState<string | null>(null);
   const [activeStatementPartyId, setActiveStatementPartyId] = useState<string | null>(null);
   const [activeStatementMonth, setActiveStatementMonth] = useState<string | null>(null);
+  const [activeStatementMonthlyView, setActiveStatementMonthlyView] = useState<'single' | 'average'>('single');
   const [activeStatementFilterMode, setActiveStatementFilterMode] = useState<PeriodFilterMode>('month');
   const [activeStatementSelectedDate, setActiveStatementSelectedDate] = useState<string>(todayStr);
   const [activeStatementStartDate, setActiveStatementStartDate] = useState<string>(todayStr);
@@ -1197,6 +1198,7 @@ export default function App() {
             initialStaffId={activeStatementStaffId}
             initialPartyId={activeStatementPartyId}
             initialMonth={activeStatementMonth}
+            initialMonthlyView={activeStatementMonthlyView}
             filterMode={activeStatementFilterMode}
             selectedDate={activeStatementSelectedDate}
             startDate={activeStatementStartDate}
@@ -1207,6 +1209,7 @@ export default function App() {
               setActiveStatementStaffId(null);
               setActiveStatementPartyId(null);
               setActiveStatementMonth(null);
+              setActiveStatementMonthlyView('single');
             }}
           />
         ) : (
@@ -1388,8 +1391,9 @@ export default function App() {
                   setActiveStatementEndDate(filters.endDate);
                   setActiveStatementType('expense');
                 }}
-                onPrintMonthlyExpense={(month) => {
+                onPrintMonthlyExpense={(month, viewMode) => {
                   setActiveStatementMonth(month);
+                  setActiveStatementMonthlyView(viewMode || 'single');
                   setActiveStatementType('monthly_expense');
                 }}
               />

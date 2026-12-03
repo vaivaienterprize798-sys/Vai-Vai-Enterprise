@@ -45,6 +45,12 @@ import {
   formatSheetDecimal,
 } from '../lib/translations';
 import { computeStaffPayroll } from '../lib/payrollCalc';
+import {
+  computeMonthlyAverageAnalysis,
+  loadMonthlyAvgConfig,
+  MonthlyAvgConfig,
+  saveMonthlyAvgConfig,
+} from '../lib/monthlyAverageCost';
 import { storageService, cleanStockQty } from '../lib/storage';
 import { partiesWithBalance } from '../lib/partyPrint';
 import { computePartyLedger, signedToNatural, partyNaturalOpening, balanceBefore } from '../lib/ledger';
@@ -153,6 +159,7 @@ interface PrintStatementsProps {
   initialStaffId?: string | null;
   initialPartyId?: string | null;
   initialMonth?: string | null;
+  initialMonthlyView?: 'single' | 'average';
   filterMode?: PeriodFilterMode;
   selectedDate?: string;
   startDate?: string;
@@ -176,6 +183,7 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
   initialStaffId,
   initialPartyId,
   initialMonth,
+  initialMonthlyView,
   filterMode: propFilterMode,
   selectedDate: propSelectedDate,
   startDate: propStartDate,
@@ -187,6 +195,8 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
   const todayStr = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0];
   const currentMonthStr = todayStr.slice(0, 7);
   const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth || currentMonthStr);
+  const [monthlyView, setMonthlyView] = useState<'single' | 'average'>(initialMonthlyView || 'single');
+  const [avgConfig, setAvgConfig] = useState<Partial<MonthlyAvgConfig>>(() => loadMonthlyAvgConfig());
   const [selectedPartyId, setSelectedPartyId] = useState<string>(initialPartyId || 'all');
   const [filterMode, setFilterMode] = useState<PeriodFilterMode>(propFilterMode || 'month');
   const [selectedDate, setSelectedDate] = useState<string>(propSelectedDate || todayStr);
@@ -240,6 +250,12 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
   }, [initialMonth]);
 
   React.useEffect(() => {
+    if (initialMonthlyView) {
+      setMonthlyView(initialMonthlyView);
+    }
+  }, [initialMonthlyView]);
+
+  React.useEffect(() => {
     if (initialPartyId) {
       setSelectedPartyId(initialPartyId);
     }
@@ -251,6 +267,33 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
     if (propStartDate) setStartDate(propStartDate);
     if (propEndDate) setEndDate(propEndDate);
   }, [propFilterMode, propSelectedDate, propStartDate, propEndDate]);
+
+  const baseAttendanceForAvg = attendance !== undefined ? attendance : (storageService.getAttendance() || []);
+  const monthlyAvgAnalysis = useMemo(
+    () =>
+      computeMonthlyAverageAnalysis({
+        expenses: expenses !== undefined ? expenses : (storageService.getPettyCashExpenses() || []),
+        carExpenses: carExpenses !== undefined ? carExpenses : (storageService.getCarExpenses() || []),
+        staff: staff || [],
+        attendance: baseAttendanceForAvg,
+        todayStr,
+        lang,
+        configOverride: avgConfig,
+      }),
+    [expenses, carExpenses, staff, baseAttendanceForAvg, todayStr, lang, avgConfig]
+  );
+
+  const updateAvgConfig = (patch: Partial<MonthlyAvgConfig>) => {
+    setAvgConfig((prev) => {
+      const next: MonthlyAvgConfig = {
+        ...monthlyAvgAnalysis.config,
+        ...prev,
+        ...patch,
+      };
+      saveMonthlyAvgConfig(next);
+      return next;
+    });
+  };
 
   const isDateInPeriod = (dateStr?: string) => {
     if (!dateStr) return false;
@@ -410,6 +453,11 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
           ? 'প্রসেসিং কর্মীভিত্তিক ওয়ার্কার ট্র্যাকিং ও ড্যামেজ হিসাব বিবরণী'
           : 'Processing Worker Task & Damage Statement';
       case 'monthly_expense':
+        if (monthlyView === 'average') {
+          return lang === 'bn'
+            ? `গড় মাসিক ও বাস্তব কোম্পানির খরচ বিবরণী (${formatDate(monthlyAvgAnalysis.startDate, lang)} ➔ ${formatMonthDisplay(monthlyAvgAnalysis.endMonth)})`
+            : `Average Monthly Actual Expense Statement (${monthlyAvgAnalysis.startDate} to ${monthlyAvgAnalysis.endMonth})`;
+        }
         return lang === 'bn'
           ? `মাসভিত্তিক সর্বমোট কোম্পানির খরচ বিবরণী (${formatMonthDisplay(selectedMonth)})`
           : `Monthly Consolidated Company Expense Statement (${formatMonthDisplay(selectedMonth)})`;
@@ -532,18 +580,23 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
 
       summaryText += `👷‍♂️ মোট প্রসেসিং কর্মী কাজ: ${workerTasks.length} টি\n📦 মোট প্রদত্ত মাল (Given): ${totalGiven.toLocaleString()} PCS\n✅ মোট সম্পন্ন কাজ (Delivered): ${totalCompleted.toLocaleString()} PCS\n⏳ মোট বকেয়া কাজ (Remaining): ${totalRemaining.toLocaleString()} PCS\n⚠️ মোট নষ্ট / ড্যামেজ: ${totalDamaged.toLocaleString()} PCS (${rate}%)\n`;
     } else if (type === 'monthly_expense') {
-      const monthLabel = formatMonthDisplay(selectedMonth);
-      const selMonth = selectedMonth || currentMonthStr;
-      const monthlyPettyCashOut = (expenses || []).filter((e) => (e.type === 'out' || !e.type) && e.date && e.date.startsWith(selMonth)).reduce((s, e) => s + Number(e.amount || 0), 0);
-      const monthlyCarOut = (carExpenses || []).filter((c) => c.date && c.date.startsWith(selMonth)).reduce((s, c) => s + Number(c.amount || 0), 0);
-      let monthlyStaffSalaryOut = 0;
-      (staff || []).forEach((stf) => {
-        const calc = computeStaffPayroll(stf, baseAttendance || [], selMonth);
-        monthlyStaffSalaryOut += (Number(calc.earnedBase) || 0) + (Number(calc.totalOtAmount) || 0);
-      });
-      const grandTotalCost = monthlyPettyCashOut + monthlyCarOut + monthlyStaffSalaryOut;
+      if (monthlyView === 'average') {
+        const a = monthlyAvgAnalysis;
+        summaryText += `📅 *হিসাবকাল:* ${formatDate(a.startDate, lang)} ➔ ${formatMonthDisplay(a.endMonth)} (${a.totalMonthsCount} মাস)\n📌 *ভিত্তি মাস:* ${a.refMonths.join(', ')}\n📊 রেকর্ডভুক্ত (${a.actualMonthsCount} মাস): ৳${a.actualGrandTotal.toLocaleString()}\n📋 পূর্ববর্তী মাস (${a.estimatedMonthsCount} মাস): ৳${a.estimatedGrandTotal.toLocaleString()}\n💰 সর্বমোট খরচ: ৳${a.cumulativeGrandTotal.toLocaleString()}\n────────────────────────\n☕ গড় পেটি ক্যাশ: ৳${a.avgMonthlyPetty.toLocaleString()}/মাস\n🚗 গড় গাড়ি খরচ: ৳${a.avgMonthlyCar.toLocaleString()}/মাস\n👥 গড় স্টাফ বেতন: ৳${a.avgMonthlyStaff.toLocaleString()}/মাস\n🔴 *গড় মাসিক সর্বমোট খরচ:* ৳${a.avgMonthlyGrandTotal.toLocaleString()} / মাস\n`;
+      } else {
+        const monthLabel = formatMonthDisplay(selectedMonth);
+        const selMonth = selectedMonth || currentMonthStr;
+        const monthlyPettyCashOut = (expenses || []).filter((e) => (e.type === 'out' || !e.type) && e.date && e.date.startsWith(selMonth)).reduce((s, e) => s + Number(e.amount || 0), 0);
+        const monthlyCarOut = (carExpenses || []).filter((c) => c.date && c.date.startsWith(selMonth)).reduce((s, c) => s + Number(c.amount || 0), 0);
+        let monthlyStaffSalaryOut = 0;
+        (staff || []).forEach((stf) => {
+          const calc = computeStaffPayroll(stf, baseAttendance || [], selMonth);
+          monthlyStaffSalaryOut += (Number(calc.earnedBase) || 0) + (Number(calc.totalOtAmount) || 0);
+        });
+        const grandTotalCost = monthlyPettyCashOut + monthlyCarOut + monthlyStaffSalaryOut;
 
-      summaryText += `📅 *মাসের খরচ হিসাব:* ${monthLabel}\n☕ অফিস পেটি ক্যাশ: ৳${monthlyPettyCashOut.toLocaleString()}\n🚗 গাড়ি ও পরিবহন খরচ: ৳${monthlyCarOut.toLocaleString()}\n👥 স্টাফ মাসিক বেতন বিল (গ্রস): ৳${monthlyStaffSalaryOut.toLocaleString()}\n────────────────────────\n🔴 *সর্বমোট মাসভিত্তিক খরচ:* ৳${grandTotalCost.toLocaleString()}\n`;
+        summaryText += `📅 *মাসের খরচ হিসাব:* ${monthLabel}\n☕ অফিস পেটি ক্যাশ: ৳${monthlyPettyCashOut.toLocaleString()}\n🚗 গাড়ি ও পরিবহন খরচ: ৳${monthlyCarOut.toLocaleString()}\n👥 স্টাফ মাসিক বেতন বিল (গ্রস): ৳${monthlyStaffSalaryOut.toLocaleString()}\n────────────────────────\n🔴 *সর্বমোট মাসভিত্তিক খরচ:* ৳${grandTotalCost.toLocaleString()}\n`;
+      }
     }
     summaryText += `────────────────────────\n_আরএসআর ভাই ভাই এন্টারপ্রাইজ_`;
     return summaryText;
@@ -568,20 +621,77 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
 
           {/* Month & Staff Selectors for All Statements */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
-              <Calendar className="w-3.5 h-3.5 text-indigo-600" />
-              <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
-                {lang === 'bn' ? 'হিসাবের মাস:' : 'Month:'}
-              </span>
-              <input
-                type="month"
-                value={selectedMonth}
-                onChange={(e) => {
-                  if (e.target.value) setSelectedMonth(e.target.value);
-                }}
-                className="bg-transparent text-xs font-bold font-mono text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
-              />
-            </div>
+            {!(type === 'monthly_expense' && monthlyView === 'average') && (
+              <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400">
+                  {lang === 'bn' ? 'হিসাবের মাস:' : 'Month:'}
+                </span>
+                <input
+                  type="month"
+                  value={selectedMonth}
+                  onChange={(e) => {
+                    if (e.target.value) setSelectedMonth(e.target.value);
+                  }}
+                  className="bg-transparent text-xs font-bold font-mono text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+                />
+              </div>
+            )}
+
+            {type === 'monthly_expense' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 border border-slate-200 dark:border-slate-700 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setMonthlyView('single')}
+                    className={`px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer ${
+                      monthlyView === 'single'
+                        ? 'bg-purple-600 text-white'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'একক মাস' : 'Single Month'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAvgConfig(loadMonthlyAvgConfig());
+                      setMonthlyView('average');
+                    }}
+                    className={`px-2.5 py-1 rounded-lg font-bold text-[11px] cursor-pointer ${
+                      monthlyView === 'average'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    {lang === 'bn' ? 'গড় মাসিক ও বাস্তব খরচ' : 'Avg Monthly Cost'}
+                  </button>
+                </div>
+
+                {monthlyView === 'average' && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                      <span className="font-bold text-slate-500">{lang === 'bn' ? 'শুরু:' : 'From:'}</span>
+                      <input
+                        type="date"
+                        value={monthlyAvgAnalysis.startDate}
+                        onChange={(e) => e.target.value && updateAvgConfig({ companyStartDate: e.target.value })}
+                        className="bg-transparent font-mono font-bold text-slate-800 dark:text-slate-200 focus:outline-none"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1 bg-slate-50 dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700">
+                      <span className="font-bold text-slate-500">{lang === 'bn' ? 'শেষ:' : 'To:'}</span>
+                      <input
+                        type="month"
+                        value={monthlyAvgAnalysis.endMonth}
+                        onChange={(e) => e.target.value && updateAvgConfig({ endMonth: e.target.value })}
+                        className="bg-transparent font-mono font-bold text-slate-800 dark:text-slate-200 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {type === 'payroll' && (
               <div className="flex items-center gap-1.5">
@@ -2609,7 +2719,250 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
         )}
 
         {/* 7. Monthly Consolidated Company Expense Statement Sheet */}
-        {type === 'monthly_expense' && (
+        {type === 'monthly_expense' && monthlyView === 'average' && (
+          <div className="space-y-3.5">
+            {(() => {
+              const a = monthlyAvgAnalysis;
+              return (
+                <div className="space-y-3.5">
+                  {/* Executive Banner */}
+                  <div className="p-3.5 bg-gradient-to-r from-indigo-950 via-purple-950 to-slate-950 text-white rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 text-xs border border-indigo-500/60 shadow-lg">
+                    <div>
+                      <span className="font-black uppercase tracking-wider text-amber-300 text-sm sm:text-base block">
+                        {lang === 'bn'
+                          ? 'গড় মাসিক ও বাস্তব কোম্পানির পরিচালন খরচ বিবরণী'
+                          : 'Average Monthly Actual Operating Cost Statement'}
+                      </span>
+                      <p className="text-[11px] text-indigo-200 mt-0.5">
+                        {lang === 'bn'
+                          ? `হিসাবকাল: ${formatDate(a.startDate, lang)} ➔ ${formatMonthDisplay(a.endMonth)} (${a.totalMonthsCount} মাস) | ভিত্তি মাস: ${a.refMonths.map((m) => formatMonthDisplay(m)).join(' + ')}`
+                          : `Period: ${a.startDate} to ${a.endMonth} (${a.totalMonthsCount} mos) | Reference: ${a.refMonths.join(' + ')}`}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="font-mono text-xs font-black bg-amber-400 text-slate-950 px-3 py-1.5 rounded-xl shadow-xs">
+                        {lang === 'bn' ? 'গড় মাসিক খরচ:' : 'Avg/Month:'} {formatCurrency(a.avgMonthlyGrandTotal, lang)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 4 Average Monthly KPI Cards */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div className="p-2.5 rounded-xl border border-amber-200 bg-amber-50/80 text-xs">
+                      <span className="text-[10px] text-amber-900 font-extrabold block">
+                        {lang === 'bn' ? 'গড় অফিস পেটি ক্যাশ/মাস' : 'Avg Petty Cash/Mo'}
+                      </span>
+                      <div className="text-sm font-black font-mono text-amber-950 mt-0.5">
+                        {formatCurrency(a.avgMonthlyPetty, lang)}
+                      </div>
+                      <span className="text-[9px] text-amber-700 font-bold">
+                        {a.pettyPct}% | {lang === 'bn' ? 'মোট:' : 'Tot:'} {formatCurrency(a.cumulativePetty, lang)}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl border border-sky-200 bg-sky-50/80 text-xs">
+                      <span className="text-[10px] text-sky-900 font-extrabold block">
+                        {lang === 'bn' ? 'গড় গাড়ি ও পরিবহন/মাস' : 'Avg Car Cost/Mo'}
+                      </span>
+                      <div className="text-sm font-black font-mono text-sky-950 mt-0.5">
+                        {formatCurrency(a.avgMonthlyCar, lang)}
+                      </div>
+                      <span className="text-[9px] text-sky-700 font-bold">
+                        {a.carPct}% | {lang === 'bn' ? 'মোট:' : 'Tot:'} {formatCurrency(a.cumulativeCar, lang)}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl border border-purple-200 bg-purple-50/80 text-xs">
+                      <span className="text-[10px] text-purple-900 font-extrabold block">
+                        {lang === 'bn' ? 'গড় স্টাফ বেতন/মাস' : 'Avg Staff Salary/Mo'}
+                      </span>
+                      <div className="text-sm font-black font-mono text-purple-950 mt-0.5">
+                        {formatCurrency(a.avgMonthlyStaff, lang)}
+                      </div>
+                      <span className="text-[9px] text-purple-700 font-bold">
+                        {a.staffPct}% | {lang === 'bn' ? 'মোট:' : 'Tot:'} {formatCurrency(a.cumulativeStaff, lang)}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-xl border border-rose-300 bg-rose-50/90 text-xs ring-1 ring-rose-300">
+                      <span className="text-[10px] text-rose-950 font-black block">
+                        {lang === 'bn' ? 'সর্বমোট গড় মাসিক খরচ' : 'Overall Avg Monthly Cost'}
+                      </span>
+                      <div className="text-sm font-black font-mono text-rose-950 mt-0.5">
+                        {formatCurrency(a.avgMonthlyGrandTotal, lang)}
+                      </div>
+                      <span className="text-[9px] text-rose-700 font-bold">
+                        {lang === 'bn' ? `দৈনিক গড় ~${formatCurrency(a.dailyAvgCost, lang)}` : `~${formatCurrency(a.dailyAvgCost, lang)}/day`}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Cumulative Summary Strip */}
+                  <div className="grid grid-cols-3 gap-2 text-[11px]">
+                    <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between">
+                      <span className="font-bold text-emerald-900">
+                        {lang === 'bn' ? `সমন্বিত বাস্তব হিসাব (${a.actualMonthsCount} মাস):` : `Actual (${a.actualMonthsCount} mos):`}
+                      </span>
+                      <strong className="font-mono text-emerald-950">{formatCurrency(a.actualGrandTotal, lang)}</strong>
+                    </div>
+                    <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between">
+                      <span className="font-bold text-amber-900">
+                        {lang === 'bn' ? `অন্যান্য মাস (${a.estimatedMonthsCount} মাস):` : `Other Months (${a.estimatedMonthsCount} mos):`}
+                      </span>
+                      <strong className="font-mono text-amber-950">{formatCurrency(a.estimatedGrandTotal, lang)}</strong>
+                    </div>
+                    <div className="p-2 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-between">
+                      <span className="font-bold text-indigo-900">
+                        {lang === 'bn' ? `সর্বমোট (${a.totalMonthsCount} মাস):` : `Grand Total (${a.totalMonthsCount} mos):`}
+                      </span>
+                      <strong className="font-mono text-indigo-950">{formatCurrency(a.cumulativeGrandTotal, lang)}</strong>
+                    </div>
+                  </div>
+
+                  {/* Table 1: Month-by-Month Schedule */}
+                  <div className="space-y-1.5">
+                    <h4 className="font-black text-xs text-slate-900 flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded-md bg-indigo-900 text-white text-[10px] font-black uppercase">
+                        {lang === 'bn' ? 'মাসভিত্তিক তালিকা' : 'Monthly Schedule'}
+                      </span>
+                      <span>
+                        {lang === 'bn'
+                          ? `কোম্পানি শুরুর তারিখ (${formatDate(a.startDate, lang)}) থেকে সমন্বিত মাসিক হিসাব ও গড়:`
+                          : `Combined Monthly Schedule & Average Since ${a.startDate}:`}
+                      </span>
+                    </h4>
+                    <table className="w-full text-left border-collapse border border-slate-300 text-xs print-compact">
+                      <thead>
+                        <tr className="bg-slate-900 text-white text-[10px] font-bold">
+                          <th className="py-1.5 px-2 border-r border-slate-700 text-center w-7">#</th>
+                          <th className="py-1.5 px-2 border-r border-slate-700">{lang === 'bn' ? 'মাস' : 'Month'}</th>
+                          <th className="py-1.5 px-2 border-r border-slate-700 text-center w-36">{lang === 'bn' ? 'হিসাবের ধরন' : 'Basis'}</th>
+                          <th className="py-1.5 px-2 border-r border-slate-700 text-right">{lang === 'bn' ? 'পেটি ক্যাশ ৳' : 'Petty ৳'}</th>
+                          <th className="py-1.5 px-2 border-r border-slate-700 text-right">{lang === 'bn' ? 'গাড়ি খরচ ৳' : 'Car ৳'}</th>
+                          <th className="py-1.5 px-2 border-r border-slate-700 text-right">{lang === 'bn' ? 'স্টাফ বেতন ৳' : 'Salary ৳'}</th>
+                          <th className="py-1.5 px-2 text-right">{lang === 'bn' ? 'মোট খরচ ৳' : 'Total ৳'}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {a.monthRows.map((row, idx) => (
+                          <tr
+                            key={row.month}
+                            className={`border-b border-slate-200 ${
+                              row.hasManualOverride ? 'bg-sky-50/40' : row.isRefMonth ? 'bg-emerald-50/40' : ''
+                            }`}
+                          >
+                            <td className="py-1 px-2 text-center border-r border-slate-200 font-mono text-slate-500">{idx + 1}</td>
+                            <td className="py-1 px-2 border-r border-slate-200 font-bold text-slate-900">
+                              {row.monthLabel}
+                            </td>
+                            <td className="py-1 px-2 text-center border-r border-slate-200">
+                              <span
+                                className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                  row.isRefMonth
+                                    ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                    : row.hasManualOverride
+                                    ? 'bg-sky-100 text-sky-900 border-sky-300'
+                                    : 'bg-indigo-100 text-indigo-900 border-indigo-300'
+                                }`}
+                              >
+                                {row.isRefMonth
+                                  ? (lang === 'bn' ? 'বাস্তব হিসাব (ভিত্তি মাস)' : 'Actual (Ref)')
+                                  : row.hasManualOverride
+                                  ? (lang === 'bn' ? 'বাস্তব হিসাব (সেটকৃত)' : 'Actual (Custom)')
+                                  : (lang === 'bn' ? 'বাস্তব হিসাব' : 'Actual')}
+                              </span>
+                            </td>
+                            <td className="py-1 px-2 text-right border-r border-slate-200 font-mono text-slate-800">
+                              {formatCurrency(row.petty, lang)}
+                            </td>
+                            <td className="py-1 px-2 text-right border-r border-slate-200 font-mono text-slate-800">
+                              {formatCurrency(row.car, lang)}
+                            </td>
+                            <td className="py-1 px-2 text-right border-r border-slate-200 font-mono text-slate-800">
+                              {formatCurrency(row.staffCost, lang)}
+                            </td>
+                            <td className="py-1 px-2 text-right font-mono font-black text-slate-950">
+                              {formatCurrency(row.total, lang)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="bg-slate-100 text-slate-950 font-black text-[11px] border-t-2 border-slate-400">
+                          <td colSpan={3} className="py-1.5 px-2 text-right border-r border-slate-300">
+                            {lang === 'bn'
+                              ? `শুরু থেকে সর্বমোট খরচ (${a.totalMonthsCount} মাস):`
+                              : `Cumulative Grand Total (${a.totalMonthsCount} mos):`}
+                          </td>
+                          <td className="py-1.5 px-2 text-right border-r border-slate-300 font-mono">{formatCurrency(a.cumulativePetty, lang)}</td>
+                          <td className="py-1.5 px-2 text-right border-r border-slate-300 font-mono">{formatCurrency(a.cumulativeCar, lang)}</td>
+                          <td className="py-1.5 px-2 text-right border-r border-slate-300 font-mono">{formatCurrency(a.cumulativeStaff, lang)}</td>
+                          <td className="py-1.5 px-2 text-right font-mono text-rose-950">{formatCurrency(a.cumulativeGrandTotal, lang)}</td>
+                        </tr>
+                        <tr className="bg-indigo-950 text-white font-black text-xs">
+                          <td colSpan={3} className="py-2 px-2 text-right border-r border-indigo-800 text-amber-300">
+                            {lang === 'bn'
+                              ? `প্রতি মাসের গড় খরচ (মোট ÷ ${Number(a.totalMonthsWeight.toFixed(2))} মাস):`
+                              : `Average Monthly Cost (Total ÷ ${Number(a.totalMonthsWeight.toFixed(2))} mos):`}
+                          </td>
+                          <td className="py-2 px-2 text-right border-r border-indigo-800 font-mono text-amber-300">{formatCurrency(a.avgMonthlyPetty, lang)}</td>
+                          <td className="py-2 px-2 text-right border-r border-indigo-800 font-mono text-sky-300">{formatCurrency(a.avgMonthlyCar, lang)}</td>
+                          <td className="py-2 px-2 text-right border-r border-indigo-800 font-mono text-purple-300">{formatCurrency(a.avgMonthlyStaff, lang)}</td>
+                          <td className="py-2 px-2 text-right font-mono text-sm text-white">{formatCurrency(a.avgMonthlyGrandTotal, lang)}</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+
+                  {/* Table 2: Category-wise Average Cost */}
+                  {a.categoryBreakdown.length > 0 && (
+                    <div className="space-y-1.5">
+                      <h4 className="font-black text-xs text-slate-900 flex items-center gap-2">
+                        <span className="px-2 py-0.5 rounded-md bg-purple-900 text-white text-[10px] font-black uppercase">
+                          {lang === 'bn' ? 'খাতভিত্তিক গড়' : 'By Category'}
+                        </span>
+                        <span>{lang === 'bn' ? 'খরচের খাত অনুযায়ী গড় মাসিক ব্যয় ও অংশ:' : 'Category-wise Average Monthly Cost:'}</span>
+                      </h4>
+                      <table className="w-full text-left border-collapse border border-slate-300 text-xs print-compact">
+                        <thead>
+                          <tr className="bg-slate-800 text-white text-[10px] font-bold">
+                            <th className="py-1.5 px-2 border-r border-slate-700 text-center w-7">#</th>
+                            <th className="py-1.5 px-2 border-r border-slate-700 w-32">{lang === 'bn' ? 'বিভাগ' : 'Scope'}</th>
+                            <th className="py-1.5 px-2 border-r border-slate-700">{lang === 'bn' ? 'খরচের খাত' : 'Expense Head'}</th>
+                            <th className="py-1.5 px-2 border-r border-slate-700 text-right">{lang === 'bn' ? 'সর্বমোট খরচ ৳' : 'Cumulative ৳'}</th>
+                            <th className="py-1.5 px-2 border-r border-slate-700 text-right">{lang === 'bn' ? 'গড় মাসিক খরচ ৳' : 'Monthly Avg ৳'}</th>
+                            <th className="py-1.5 px-2 text-right w-16">{lang === 'bn' ? 'অংশ %' : 'Share %'}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {a.categoryBreakdown.map((cat, idx) => (
+                            <tr key={cat.id} className="border-b border-slate-200">
+                              <td className="py-1 px-2 text-center border-r border-slate-200 font-mono text-slate-500">{idx + 1}</td>
+                              <td className="py-1 px-2 border-r border-slate-200">
+                                <span className={`inline-block px-1.5 py-0.5 rounded text-[9px] font-bold border ${cat.badgeColor}`}>
+                                  {cat.scope}
+                                </span>
+                              </td>
+                              <td className="py-1 px-2 border-r border-slate-200 font-bold text-slate-900">{cat.head}</td>
+                              <td className="py-1 px-2 text-right border-r border-slate-200 font-mono text-slate-800">{formatCurrency(cat.cumulativeTotal, lang)}</td>
+                              <td className="py-1 px-2 text-right border-r border-slate-200 font-mono font-black text-indigo-950">{formatCurrency(cat.avgMonthlyCost, lang)}</td>
+                              <td className="py-1 px-2 text-right font-mono font-bold text-purple-900">{cat.pct.toFixed(1)}%</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  <p className="text-[10px] text-slate-600 italic border-t border-slate-200 pt-2">
+                    {lang === 'bn'
+                      ? `* নোট: কোম্পানি চালুর তারিখ (${formatDate(a.startDate, lang)}) থেকে সকল মাসের অফিস পেটি ক্যাশ, গাড়ি খরচ ও স্টাফ বেতনের সমন্বিত বাস্তব হিসাবের ভিত্তিতে গড় মাসিক ব্যয় নির্ণীত।`
+                      : `* Note: Average monthly cost derived from the combined actual monthly expenses since company launch (${a.startDate}).`}
+                  </p>
+                </div>
+              );
+            })()}
+          </div>
+        )}
+
+        {type === 'monthly_expense' && monthlyView === 'single' && (
           <div className="space-y-4">
             {(() => {
               const selMonth = selectedMonth || currentMonthStr;
