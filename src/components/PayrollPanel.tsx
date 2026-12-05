@@ -669,27 +669,34 @@ export const PayrollPanel: React.FC<PayrollPanelProps> = ({
   // Executive Summary Card Metrics for the selected month
   const executiveSummary = useMemo(() => {
     const totalStaff = staffPayrollSummary.length;
-    // Total Gross Salary (Earned Base + OT) before advance deductions
+    // Total Gross Salary (Earned Base + OT) before deductions
     const totalGrossSalary = staffPayrollSummary.reduce((sum, s) => sum + (Number(s.earnedBase) || 0) + (Number(s.totalOtAmount) || 0), 0);
     // Total Advance Taken in the month
     const totalAdvanceTaken = staffPayrollSummary.reduce((sum, s) => sum + (Number(s.totalAdvance) || 0), 0);
-    // Net Payable Salary (Gross - Advance)
-    const totalSalary = staffPayrollSummary.reduce((sum, s) => sum + Math.max(0, s.netSalary), 0);
+    // Total Late + Damage Deductions in the month
+    const totalOtherDeductions = staffPayrollSummary.reduce(
+      (sum, s) => sum + (Number(s.lateDeduction) || 0) + (Number(s.damageDeduction) || 0),
+      0
+    );
+    // Net Payable Salary (Gross - Advance - Late - Damage), keeping signed balances exact
+    const totalSalary = staffPayrollSummary.reduce((sum, s) => sum + (Number(s.netSalary) || 0), 0);
     const paidSalary = staffPayrollSummary
       .filter((s) => s.paymentStatus === 'Paid')
-      .reduce((sum, s) => sum + Math.max(0, s.netSalary), 0);
+      .reduce((sum, s) => sum + (Number(s.netSalary) || 0), 0);
     const unpaidSalary = staffPayrollSummary
       .filter((s) => s.paymentStatus === 'Unpaid')
-      .reduce((sum, s) => sum + Math.max(0, s.netSalary), 0);
+      .reduce((sum, s) => sum + (Number(s.netSalary) || 0), 0);
 
     const paidCount = staffPayrollSummary.filter((s) => s.paymentStatus === 'Paid').length;
     const unpaidCount = staffPayrollSummary.filter((s) => s.paymentStatus === 'Unpaid').length;
-    const paidPercentage = totalSalary > 0 ? Math.round((paidSalary / totalSalary) * 100) : 0;
+    const paidPercentage =
+      totalSalary > 0 ? Math.max(0, Math.min(100, Math.round((paidSalary / totalSalary) * 100))) : 0;
 
     return {
       totalStaff,
       totalGrossSalary,
       totalAdvanceTaken,
+      totalOtherDeductions,
       totalSalary,
       paidSalary,
       unpaidSalary,
@@ -755,7 +762,7 @@ export const PayrollPanel: React.FC<PayrollPanelProps> = ({
             buttonLabel={lang === 'bn' ? 'হোয়াটসঅ্যাপ রিপোর্ট' : 'Share WhatsApp'}
             getText={() => {
               const companyInfo = storageService.getCompanyInfo();
-              return `*${companyInfo.name} - স্টাফ বেতন ও হাজিরা সামারি*\n📅 মাস: ${selectedMonth}\n────────────────────────\n👥 মোট স্টাফ: ${executiveSummary.totalStaff} জন\n💵 মোট বেতন বিল: ৳${executiveSummary.totalSalary.toLocaleString()}\n✅ পরিশোধিত বেতন: ৳${executiveSummary.paidSalary.toLocaleString()} (${executiveSummary.paidCount} জন)\n⏳ বকেয়া বেতন: ৳${executiveSummary.unpaidSalary.toLocaleString()} (${executiveSummary.unpaidCount} জন)\n────────────────────────\n_${companyInfo.name}_`;
+              return `*${companyInfo.name} - স্টাফ বেতন ও হাজিরা সামারি*\n📅 মাস: ${selectedMonth}\n────────────────────────\n👥 মোট স্টাফ: ${executiveSummary.totalStaff} জন\n💼 মোট মূল বেতন ও ওটি (Gross): ৳${executiveSummary.totalGrossSalary.toLocaleString()}\n🔻 মোট অগ্রিম গ্রহণ (Advance): ৳${executiveSummary.totalAdvanceTaken.toLocaleString()}${executiveSummary.totalOtherDeductions > 0 ? `\n⚠️ লেট/ড্যামেজ কর্তন: ৳${executiveSummary.totalOtherDeductions.toLocaleString()}` : ''}\n💵 নিট প্রদেয় বেতন (Net Payable): ৳${executiveSummary.totalSalary.toLocaleString()}\n✅ পরিশোধিত বেতন: ৳${executiveSummary.paidSalary.toLocaleString()} (${executiveSummary.paidCount} জন)\n⏳ বকেয়া বেতন: ৳${executiveSummary.unpaidSalary.toLocaleString()} (${executiveSummary.unpaidCount} জন)\n────────────────────────\n_${companyInfo.name}_`;
             }}
           />
 
@@ -904,11 +911,20 @@ export const PayrollPanel: React.FC<PayrollPanelProps> = ({
                 <Wallet className="w-4 h-4" />
               </div>
             </div>
-            <div className="text-2xl font-black font-mono text-emerald-400">
-              {formatCurrency(executiveSummary.totalSalary, lang)}
+            <div className={`text-2xl font-black font-mono ${executiveSummary.totalSalary < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {executiveSummary.totalSalary < 0
+                ? `-${formatCurrency(Math.abs(executiveSummary.totalSalary), lang)}`
+                : formatCurrency(executiveSummary.totalSalary, lang)}
             </div>
             <div className="flex items-center justify-between text-[11px] text-emerald-300/80 pt-1 border-t border-emerald-900/60">
-              <span>{lang === 'bn' ? 'পরিশোধিত (Paid):' : 'Paid:'} {formatCurrency(executiveSummary.paidSalary, lang)}</span>
+              <span>
+                {lang === 'bn' ? 'পরিশোধিত (Paid):' : 'Paid:'} {formatCurrency(executiveSummary.paidSalary, lang)}
+                {executiveSummary.totalOtherDeductions > 0 && (
+                  <span className="ml-1.5 text-[10px] text-amber-300">
+                    ({lang === 'bn' ? 'লেট/ড্যামেজ' : 'Late/Dmg'}: -{formatCurrency(executiveSummary.totalOtherDeductions, lang)})
+                  </span>
+                )}
+              </span>
               <span className="font-bold text-emerald-300">{executiveSummary.paidPercentage}%</span>
             </div>
           </div>
@@ -1046,7 +1062,12 @@ export const PayrollPanel: React.FC<PayrollPanelProps> = ({
                     </span>
                   </td>
                   <td className="py-3 px-3 text-right font-mono font-medium text-slate-800 dark:text-slate-200">
-                    {formatCurrency(stf.baseSalary, lang)}
+                    <div>{formatCurrency(stf.baseSalary, lang)}</div>
+                    {stf.absentDays > 0 && (
+                      <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                        {lang === 'bn' ? `অর্জিত: ${formatCurrency(stf.earnedBase, lang)}` : `Earned: ${formatCurrency(stf.earnedBase, lang)}`}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-3 text-center font-mono font-bold text-slate-900 dark:text-white">
                     {formatNumber(stf.daysPresent, lang)}

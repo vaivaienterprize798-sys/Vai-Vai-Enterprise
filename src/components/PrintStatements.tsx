@@ -543,21 +543,31 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
 
       if (selectedStaffMember) {
         const pc = computeStaffPayroll(selectedStaffMember, baseAttendance, selectedMonth);
-        const { isOffice, records, totalOtHours: totalOt, totalOtAmount: otMoney, totalAdvance: totalAdv, totalLateMinutes, damageDeduction, presentDays, leaveDays, daysBase, absentDays, dailyRate, lateDeduction, absentDeduction, netPayable: net, paymentStatus } = pc;
+        const { isOffice, totalOtHours: totalOt, totalOtAmount: otMoney, totalAdvance: totalAdv, totalLateMinutes, damageDeduction, presentDays, dailyRate, lateDeduction, earnedBase, netPayable: net, paymentStatus } = pc;
+        const gross = earnedBase + otMoney;
 
-        summaryText += `👤 স্টাফ: ${selectedStaffMember.name} (${selectedStaffMember.designation})\n📞 ফোন: ${selectedStaffMember.phone}\n📂 ক্যাটাগরি: ${isOffice ? 'Office (৩০ দিন বেসিস, নো ওটি/লেট)' : 'Processing (২৬ দিন বেসিস, শুক্রবার ওটি)'}\n💵 মূল বেতন: ৳${selectedStaffMember.baseSalary.toLocaleString()} (দৈনিক: ৳${dailyRate}/${isOffice ? '৩০' : '২৬'} দিন)\n📅 মোট উপস্থিত: ${presentDays} দিন\n⏱️ ওভারটাইম: ${isOffice ? 'প্রযোজ্য নয় (০)' : `${totalOt} ঘণ্টা (৳${otMoney.toLocaleString()})`}\n🔻 অগ্রিম কর্তন: ৳${totalAdv.toLocaleString()}${lateDeduction > 0 ? `\n⚠️ লেট কর্তন: ৳${lateDeduction.toLocaleString()} (${totalLateMinutes} মিনিট)` : ''}\n💰 প্রদেয় নেট বেতন: ৳${net.toLocaleString()}\n📌 পেমেন্ট স্ট্যাটাস: ${paymentStatus === 'Paid' ? '✅ পরিশোধিত (Paid)' : '⏳ বকেয়া (Unpaid)'}\n`;
+        summaryText += `👤 স্টাফ: ${selectedStaffMember.name} (${selectedStaffMember.designation})\n📞 ফোন: ${selectedStaffMember.phone}\n📂 ক্যাটাগরি: ${isOffice ? 'Office (৩০ দিন বেসিস, নো ওটি/লেট)' : 'Processing (২৬ দিন বেসিস, শুক্রবার ওটি)'}\n💵 মূল বেতন: ৳${selectedStaffMember.baseSalary.toLocaleString()} (দৈনিক: ৳${dailyRate}/${isOffice ? '৩০' : '২৬'} দিন)\n📅 মোট উপস্থিত: ${presentDays} দিন\n⏱️ ওভারটাইম: ${isOffice ? 'প্রযোজ্য নয় (০)' : `${totalOt} ঘণ্টা (৳${otMoney.toLocaleString()})`}\n💼 মোট মাসিক মূল বেতন ও ওটি (Gross): ৳${gross.toLocaleString()}\n🔻 মোট অগ্রিম গ্রহণ (Advance): ৳${totalAdv.toLocaleString()}${lateDeduction > 0 ? `\n⚠️ লেট কর্তন: ৳${lateDeduction.toLocaleString()} (${totalLateMinutes} মিনিট)` : ''}${damageDeduction > 0 ? `\n⚠️ ড্যামেজ কর্তন: ৳${damageDeduction.toLocaleString()}` : ''}\n💰 প্রদেয় নেট বেতন (Net Payable): ৳${net.toLocaleString()}\n📌 পেমেন্ট স্ট্যাটাস: ${paymentStatus === 'Paid' ? '✅ পরিশোধিত (Paid)' : '⏳ বকেয়া (Unpaid)'}\n`;
       } else {
         const staffComputed = staff.map((st) => {
           const pc = computeStaffPayroll(st, baseAttendance, selectedMonth);
-          const { isOffice, records, totalOtHours: totalOt, totalOtAmount: otMoney, totalAdvance: totalAdv, totalLateMinutes, damageDeduction, presentDays, leaveDays, daysBase, absentDays, dailyRate, lateDeduction, absentDeduction, netPayable: net, paymentStatus } = pc;
-          return { ...st, net, paymentStatus };
+          return {
+            ...st,
+            gross: (Number(pc.earnedBase) || 0) + (Number(pc.totalOtAmount) || 0),
+            adv: Number(pc.totalAdvance) || 0,
+            otherDed: (Number(pc.lateDeduction) || 0) + (Number(pc.damageDeduction) || 0),
+            net: pc.netPayable,
+            paymentStatus: pc.paymentStatus,
+          };
         });
 
+        const totalGross = staffComputed.reduce((s, st) => s + st.gross, 0);
+        const totalAdv = staffComputed.reduce((s, st) => s + st.adv, 0);
+        const totalOtherDed = staffComputed.reduce((s, st) => s + st.otherDed, 0);
         const totalSalary = staffComputed.reduce((s, st) => s + st.net, 0);
         const totalPaid = staffComputed.filter((s) => s.paymentStatus === 'Paid').reduce((s, st) => s + st.net, 0);
         const totalUnpaid = staffComputed.filter((s) => s.paymentStatus === 'Unpaid').reduce((s, st) => s + st.net, 0);
 
-        summaryText += `👔 মোট স্টাফ: ${staff.length} জন (অফিস: ৩০ দিন, প্রসেসিং: ২৬ দিন)\n💵 সর্বমোট নিট পে-রোল: ৳${totalSalary.toLocaleString()}\n✅ মোট পরিশোধিত (Paid): ৳${totalPaid.toLocaleString()}\n⏳ মোট অপরিশোধিত (Unpaid): ৳${totalUnpaid.toLocaleString()}\n\n*স্টাফ তালিকা ও স্ট্যাটাস:*\n`;
+        summaryText += `👔 মোট স্টাফ: ${staff.length} জন (অফিস: ৩০ দিন, প্রসেসিং: ২৬ দিন)\n💼 মোট মাসিক মূল বেতন ও ওটি (Gross): ৳${totalGross.toLocaleString()}\n🔻 মোট অগ্রিম গ্রহণ (Total Advance): ৳${totalAdv.toLocaleString()}${totalOtherDed > 0 ? `\n⚠️ লেট/ড্যামেজ কর্তন: ৳${totalOtherDed.toLocaleString()}` : ''}\n💵 নিট প্রদেয় বেতন (Net Payable): ৳${totalSalary.toLocaleString()}\n✅ মোট পরিশোধিত (Paid): ৳${totalPaid.toLocaleString()}\n⏳ মোট অপরিশোধিত (Unpaid): ৳${totalUnpaid.toLocaleString()}\n\n*স্টাফ তালিকা ও স্ট্যাটাস:*\n`;
         staffComputed.forEach((st, idx) => {
           summaryText += `${idx + 1}. ${st.name} (${st.designation}): ৳${st.net.toLocaleString()} [${st.paymentStatus === 'Paid' ? '✅ Paid' : '⏳ Unpaid'}]\n`;
         });
@@ -1332,7 +1342,9 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
               (() => {
                 const stf = selectedStaffMember;
                 const pc = computeStaffPayroll(stf, baseAttendance, selectedMonth);
-                const { isOffice, records, totalOtHours, totalOtAmount: totalOtMoney, totalAdvance: totalAdv, damageDeduction, presentDays, leaveDays, lateDays, totalLateMinutes, absentDays, daysBase, dailyRate, lateDeduction, absentDeduction, netPayable, paymentStatus } = pc;
+                const { isOffice, records, totalOtHours, totalOtAmount: totalOtMoney, totalAdvance: totalAdv, damageDeduction, presentDays, leaveDays, lateDays, totalLateMinutes, absentDays, daysBase, dailyRate, lateDeduction, absentDeduction, earnedBase, netPayable, paymentStatus } = pc;
+                const grossSalary = earnedBase + totalOtMoney;
+                const totalDeductions = totalAdv + lateDeduction + damageDeduction;
 
                 return (
                   <div className="space-y-4">
@@ -1387,15 +1399,15 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                     </div>
 
                     {/* Summary Metric Boxes */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      <div className="p-3 rounded-2xl border border-indigo-200 bg-indigo-50/80 shadow-2xs">
+                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                      <div className="p-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/80 shadow-2xs">
                         <span className="text-[10px] text-indigo-900 font-extrabold block">{t.baseSalary}</span>
-                        <div className="text-base font-black font-mono text-indigo-950 mt-0.5">
+                        <div className="text-sm sm:text-base font-black font-mono text-indigo-950 mt-0.5">
                           {formatCurrency(stf.baseSalary, lang)}
                         </div>
                         {absentDays > 0 ? (
                           <span className="text-[9px] text-rose-700 font-bold block mt-0.5">
-                            {lang === 'bn' ? `অনুপস্থিত ${absentDays} দিন (-৳${absentDeduction.toLocaleString()})` : `Absent ${absentDays}d (-৳${absentDeduction})`}
+                            {lang === 'bn' ? `অর্জিত: ৳${earnedBase.toLocaleString()} (-৳${absentDeduction.toLocaleString()})` : `Earned: ৳${earnedBase} (-৳${absentDeduction})`}
                           </span>
                         ) : (
                           <span className="text-[9px] text-emerald-700 font-bold block mt-0.5">
@@ -1404,11 +1416,11 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                         )}
                       </div>
 
-                      <div className="p-3 rounded-2xl border border-teal-200 bg-teal-50/80 shadow-2xs">
+                      <div className="p-2.5 rounded-2xl border border-teal-200 bg-teal-50/80 shadow-2xs">
                         <span className="text-[10px] text-teal-900 font-extrabold block">
                           {lang === 'bn' ? (isOffice ? 'ওভারটাইম (প্রযোজ্য নয়)' : 'ওভারটাইম আয় (৬০৳/ঘণ্টা)') : (isOffice ? 'OT (N/A)' : 'OT Earnings (60৳/hr)')}
                         </span>
-                        <div className="text-base font-black font-mono text-teal-950 mt-0.5">
+                        <div className="text-sm sm:text-base font-black font-mono text-teal-950 mt-0.5">
                           {isOffice ? '-' : totalOtMoney > 0 ? `+${formatCurrency(totalOtMoney, lang)}` : '-'}
                         </div>
                         <span className="text-[9px] text-teal-700 font-bold block mt-0.5">
@@ -1420,28 +1432,38 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                         </span>
                       </div>
 
-                      <div className="p-3 rounded-2xl border border-rose-200 bg-rose-50/80 shadow-2xs">
-                        <span className="text-[10px] text-rose-900 font-extrabold block">
-                          {lang === 'bn' ? 'অগ্রিম ও লেট কর্তন' : 'Advance & Late Deductions'}
+                      <div className="p-2.5 rounded-2xl border border-purple-200 bg-purple-50/80 shadow-2xs">
+                        <span className="text-[10px] text-purple-900 font-extrabold block">
+                          {lang === 'bn' ? 'মোট মূল বেতন ও ওটি (Gross Salary)' : 'Gross Salary (Base + OT)'}
                         </span>
-                        <div className="text-base font-black font-mono text-rose-950 mt-0.5">
-                          -{formatCurrency(totalAdv + lateDeduction, lang)}
+                        <div className="text-sm sm:text-base font-black font-mono text-purple-950 mt-0.5">
+                          {formatCurrency(grossSalary, lang)}
                         </div>
-                        <span className="text-[9px] text-rose-700 font-bold block mt-0.5">
-                          {lateDeduction > 0
-                            ? (lang === 'bn' ? `অগ্রিম: ৳${totalAdv}, লেট: ৳${lateDeduction}` : `Adv: ৳${totalAdv}, Late: ৳${lateDeduction}`)
-                            : totalAdv > 0
-                            ? (lang === 'bn' ? 'অগ্রিম কর্তন' : 'Advance deducted')
-                            : (lang === 'bn' ? 'কোনো কর্তন নেই' : 'No dues')}
+                        <span className="text-[9px] text-purple-700 font-bold block mt-0.5">
+                          {lang === 'bn' ? `মূল ৳${earnedBase.toLocaleString()} + ওটি ৳${totalOtMoney.toLocaleString()}` : `Earned ৳${earnedBase} + OT ৳${totalOtMoney}`}
                         </span>
                       </div>
 
-                      <div className="p-3 rounded-2xl border border-emerald-300 bg-emerald-50/90 shadow-2xs ring-1 ring-emerald-300">
-                        <span className="text-[10px] text-emerald-950 font-black block">
-                          {lang === 'bn' ? 'প্রদেয় নিট বেতন (Net Payable)' : 'Net Payable Salary'}
+                      <div className="p-2.5 rounded-2xl border border-rose-200 bg-rose-50/80 shadow-2xs">
+                        <span className="text-[10px] text-rose-900 font-extrabold block">
+                          {lang === 'bn' ? 'মোট অগ্রিম ও কর্তন (Total Advance)' : 'Total Advance & Deductions'}
                         </span>
-                        <div className="text-lg font-black font-mono text-emerald-950 mt-0.5">
-                          {formatCurrency(netPayable, lang)}
+                        <div className="text-sm sm:text-base font-black font-mono text-rose-950 mt-0.5">
+                          {totalDeductions > 0 ? `-${formatCurrency(totalDeductions, lang)}` : '-'}
+                        </div>
+                        <span className="text-[9px] text-rose-700 font-bold block mt-0.5">
+                          {lang === 'bn'
+                            ? `অগ্রিম: ৳${totalAdv.toLocaleString()}${lateDeduction > 0 ? ` | লেট: ৳${lateDeduction.toLocaleString()}` : ''}${damageDeduction > 0 ? ` | ড্যামেজ: ৳${damageDeduction.toLocaleString()}` : ''}`
+                            : `Adv: ৳${totalAdv}${lateDeduction > 0 ? ` | Late: ৳${lateDeduction}` : ''}${damageDeduction > 0 ? ` | Dmg: ৳${damageDeduction}` : ''}`}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 rounded-2xl border border-emerald-300 bg-emerald-50/90 shadow-2xs ring-1 ring-emerald-300">
+                        <span className="text-[10px] text-emerald-950 font-black block">
+                          {lang === 'bn' ? 'নিট প্রদেয় বেতন (Net Payable)' : 'Net Payable Salary'}
+                        </span>
+                        <div className={`text-sm sm:text-base font-black font-mono mt-0.5 ${netPayable < 0 ? 'text-rose-700' : 'text-emerald-950'}`}>
+                          {netPayable < 0 ? `-${formatCurrency(Math.abs(netPayable), lang)}` : formatCurrency(netPayable, lang)}
                         </div>
                         <span className="text-[9px] text-emerald-800 font-extrabold block mt-0.5">
                           {paymentStatus === 'Paid'
@@ -1576,7 +1598,7 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
               (() => {
                 const staffComputedList = displayedStaff.map((stf) => {
                   const pc = computeStaffPayroll(stf, baseAttendance, selectedMonth);
-                  const { isOffice, records, totalOtHours: totalOt, totalOtAmount: otMoney, totalAdvance: totalAdv, totalLateMinutes, damageDeduction, presentDays, leaveDays, daysBase, absentDays, dailyRate, lateDeduction, absentDeduction, netPayable: net, paymentStatus } = pc;
+                  const { totalOtHours: totalOt, totalOtAmount: otMoney, totalAdvance: totalAdv, lateDeduction, damageDeduction, absentDays, absentDeduction, earnedBase, dailyRate, netPayable: net, paymentStatus } = pc;
 
                   return {
                     ...stf,
@@ -1584,16 +1606,27 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                     totalOt,
                     otMoney,
                     totalAdv,
-                    totalLateMinutes,
                     lateDeduction,
                     damageDeduction,
                     absentDays,
                     absentDeduction,
+                    earnedBase,
+                    grossSalary: earnedBase + otMoney,
                     net,
                     paymentStatus,
                   };
                 });
 
+                const totalBaseSalary = staffComputedList.reduce((s, st) => s + (Number(st.baseSalary) || 0), 0);
+                const totalEarnedBase = staffComputedList.reduce((s, st) => s + (Number(st.earnedBase) || 0), 0);
+                const totalOtHours = staffComputedList.reduce((s, st) => s + (Number(st.totalOt) || 0), 0);
+                const totalOtAmount = staffComputedList.reduce((s, st) => s + (Number(st.otMoney) || 0), 0);
+                const totalGrossSalary = staffComputedList.reduce((s, st) => s + (Number(st.grossSalary) || 0), 0);
+                const totalAdvance = staffComputedList.reduce((s, st) => s + (Number(st.totalAdv) || 0), 0);
+                const totalLateDeduction = staffComputedList.reduce((s, st) => s + (Number(st.lateDeduction) || 0), 0);
+                const totalDamageDeduction = staffComputedList.reduce((s, st) => s + (Number(st.damageDeduction) || 0), 0);
+                const totalOtherDeductions = totalLateDeduction + totalDamageDeduction;
+                const totalDeductions = totalAdvance + totalOtherDeductions;
                 const totalPayroll = staffComputedList.reduce((s, st) => s + st.net, 0);
                 const totalPaid = staffComputedList
                   .filter((st) => st.paymentStatus === 'Paid')
@@ -1622,28 +1655,61 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                     </div>
 
                     {/* Executive Summary Cards on Print Sheet */}
-                    <div className="grid grid-cols-3 gap-2.5">
-                      <div className="p-3 rounded-2xl border border-purple-200 bg-purple-50/80 shadow-2xs">
-                        <span className="text-[10px] text-purple-900 font-extrabold block">
-                          {lang === 'bn' ? 'মোট পে-রোল বিল (Net Salary):' : 'Total Net Payroll:'}
+                    <div className="grid grid-cols-2 sm:grid-cols-5 print:grid-cols-5 gap-2">
+                      <div className="p-2.5 rounded-2xl border border-indigo-200 bg-indigo-50/80 shadow-2xs">
+                        <span className="text-[10px] text-indigo-900 font-extrabold block leading-tight">
+                          {lang === 'bn' ? 'মোট মাসিক মূল বেতন ও ওটি (Gross Salary)' : 'Total Gross Salary (Base + OT)'}
                         </span>
-                        <strong className="text-base font-black font-mono text-purple-950 block mt-0.5">
-                          {formatCurrency(totalPayroll, lang)}
+                        <strong className="text-sm sm:text-base font-black font-mono text-indigo-950 block mt-0.5">
+                          {formatCurrency(totalGrossSalary, lang)}
                         </strong>
+                        <span className="text-[9px] text-indigo-700 font-bold block mt-0.5">
+                          {lang === 'bn'
+                            ? `মূল ৳${totalEarnedBase.toLocaleString()} + ওটি ৳${totalOtAmount.toLocaleString()}`
+                            : `Base ৳${totalEarnedBase.toLocaleString()} + OT ৳${totalOtAmount.toLocaleString()}`}
+                        </span>
                       </div>
-                      <div className="p-3 rounded-2xl border border-emerald-300 bg-emerald-50/80 shadow-2xs">
-                        <span className="text-[10px] text-emerald-900 font-extrabold block">
+
+                      <div className="p-2.5 rounded-2xl border border-rose-200 bg-rose-50/80 shadow-2xs">
+                        <span className="text-[10px] text-rose-900 font-extrabold block leading-tight">
+                          {lang === 'bn' ? 'মোট অগ্রিম গ্রহণ (Total Advance)' : 'Total Advance Taken'}
+                        </span>
+                        <strong className="text-sm sm:text-base font-black font-mono text-rose-950 block mt-0.5">
+                          {formatCurrency(totalAdvance, lang)}
+                        </strong>
+                        <span className="text-[9px] text-rose-700 font-bold block mt-0.5">
+                          {totalOtherDeductions > 0
+                            ? (lang === 'bn' ? `লেট/ড্যামেজ: ৳${totalOtherDeductions.toLocaleString()}` : `Late/Dmg: ৳${totalOtherDeductions.toLocaleString()}`)
+                            : (lang === 'bn' ? 'মাসিক সর্বমোট অগ্রিম' : 'Monthly Total Advance')}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 rounded-2xl border border-purple-300 bg-purple-50/80 shadow-2xs">
+                        <span className="text-[10px] text-purple-900 font-extrabold block leading-tight">
+                          {lang === 'bn' ? 'নিট প্রদেয় বেতন (Net Payable):' : 'Net Payable Salary:'}
+                        </span>
+                        <strong className={`text-sm sm:text-base font-black font-mono block mt-0.5 ${totalPayroll < 0 ? 'text-rose-700' : 'text-purple-950'}`}>
+                          {totalPayroll < 0 ? `-${formatCurrency(Math.abs(totalPayroll), lang)}` : formatCurrency(totalPayroll, lang)}
+                        </strong>
+                        <span className="text-[9px] text-purple-700 font-bold block mt-0.5">
+                          {staffComputedList.length} {lang === 'bn' ? 'জন স্টাফ' : 'staff'}
+                        </span>
+                      </div>
+
+                      <div className="p-2.5 rounded-2xl border border-emerald-300 bg-emerald-50/80 shadow-2xs">
+                        <span className="text-[10px] text-emerald-900 font-extrabold block leading-tight">
                           {lang === 'bn' ? `মোট পরিশোধিত (${paidCount} জন):` : `Total Paid (${paidCount} staff):`}
                         </span>
-                        <strong className="text-base font-black font-mono text-emerald-950 block mt-0.5">
+                        <strong className="text-sm sm:text-base font-black font-mono text-emerald-950 block mt-0.5">
                           {formatCurrency(totalPaid, lang)}
                         </strong>
                       </div>
-                      <div className="p-3 rounded-2xl border border-amber-300 bg-amber-50/80 shadow-2xs">
-                        <span className="text-[10px] text-amber-900 font-extrabold block">
+
+                      <div className="p-2.5 rounded-2xl border border-amber-300 bg-amber-50/80 shadow-2xs">
+                        <span className="text-[10px] text-amber-900 font-extrabold block leading-tight">
                           {lang === 'bn' ? `মোট বকেয়া (${unpaidCount} জন):` : `Total Unpaid (${unpaidCount} staff):`}
                         </span>
-                        <strong className="text-base font-black font-mono text-amber-950 block mt-0.5">
+                        <strong className="text-sm sm:text-base font-black font-mono text-amber-950 block mt-0.5">
                           {formatCurrency(totalUnpaid, lang)}
                         </strong>
                       </div>
@@ -1656,17 +1722,17 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                             <th className="py-2 px-2 border-r border-slate-700 text-center w-8 sticky top-0 text-white font-bold">{t.sl}</th>
                             <th className="py-2 px-2 border-r border-slate-700 sticky top-0 text-white font-bold">{t.staffName}</th>
                             <th className="py-2 px-2 border-r border-slate-700 w-20 sticky top-0 text-center text-white font-bold">{t.category}</th>
-                            <th className="py-2 px-2 border-r border-slate-700 text-right w-20 sticky top-0 text-white font-bold">{t.baseSalary}</th>
+                            <th className="py-2 px-2 border-r border-slate-700 text-right w-24 sticky top-0 text-white font-bold">{t.baseSalary}</th>
                             <th className="py-2 px-2 border-r border-slate-700 text-center w-14 sticky top-0 text-white font-bold">{t.otHours}</th>
                             <th className="py-2 px-2 border-r border-slate-700 text-right w-20 sticky top-0 text-white font-bold">{lang === 'bn' ? 'ওটি টাকা' : 'OT (60x)'}</th>
-                            <th className="py-2 px-2 border-r border-slate-700 text-right w-24 sticky top-0 text-white font-bold">{lang === 'bn' ? 'অগ্রিম/লেট কর্তন' : 'Adv / Late'}</th>
+                            <th className="py-2 px-2 border-r border-slate-700 text-right w-24 sticky top-0 text-white font-bold">{lang === 'bn' ? 'অগ্রিম ও কর্তন' : 'Adv / Ded'}</th>
                             <th className="py-2 px-2 border-r border-slate-700 text-right w-24 sticky top-0 text-white font-bold">{t.netSalary}</th>
                             <th className="py-2 px-2 text-center w-24 sticky top-0 text-white font-bold">{lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}</th>
                           </tr>
                         </thead>
                       <tbody>
                         {staffComputedList.map((stf, idx) => {
-                          const isOffice = stf.category === 'office';
+                          const rowDeduction = stf.totalAdv + stf.lateDeduction + stf.damageDeduction;
 
                           return (
                             <tr key={stf.id} className="border-b border-purple-100 hover:bg-purple-50/40">
@@ -1683,7 +1749,12 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                                 {stf.category}
                               </td>
                               <td className="py-1.5 px-2 border-r border-purple-100 text-right font-mono font-bold text-slate-900">
-                                {formatCurrency(stf.baseSalary, lang)}
+                                <div>{formatCurrency(stf.baseSalary, lang)}</div>
+                                {stf.absentDays > 0 && (
+                                  <span className="block text-[9px] text-indigo-700 font-semibold">
+                                    {lang === 'bn' ? `অর্জিত: ${formatCurrency(stf.earnedBase, lang)}` : `Earned: ${formatCurrency(stf.earnedBase, lang)}`}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-1.5 px-2 border-r border-purple-100 text-center font-mono font-bold text-teal-700">
                                 {stf.totalOt > 0 ? `${formatNumber(stf.totalOt, lang)} hrs` : '-'}
@@ -1692,12 +1763,19 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                                 {stf.otMoney > 0 ? formatCurrency(stf.otMoney, lang) : '-'}
                               </td>
                               <td className="py-1.5 px-2 border-r border-purple-100 text-right font-mono font-bold text-rose-700">
-                                {(stf.totalAdv > 0 || stf.lateDeduction > 0)
-                                  ? `-${formatCurrency(stf.totalAdv + stf.lateDeduction, lang)}`
-                                  : '-'}
+                                {rowDeduction > 0 ? (
+                                  <>
+                                    <div>-{formatCurrency(rowDeduction, lang)}</div>
+                                    {(stf.lateDeduction > 0 || stf.damageDeduction > 0) && stf.totalAdv > 0 && (
+                                      <span className="block text-[9px] text-rose-600 font-semibold">
+                                        {lang === 'bn' ? `অগ্রিম: ৳${stf.totalAdv.toLocaleString()}` : `Adv: ৳${stf.totalAdv.toLocaleString()}`}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : '-'}
                               </td>
-                              <td className="py-1.5 px-2 border-r border-purple-100 text-right font-mono font-black text-purple-950 text-[13px]">
-                                {formatCurrency(stf.net, lang)}
+                              <td className={`py-1.5 px-2 border-r border-purple-100 text-right font-mono font-black text-[13px] ${stf.net < 0 ? 'text-rose-700' : 'text-purple-950'}`}>
+                                {stf.net < 0 ? `-${formatCurrency(Math.abs(stf.net), lang)}` : formatCurrency(stf.net, lang)}
                               </td>
                               <td className="py-1.5 px-2 text-center">
                                 <span
@@ -1719,17 +1797,61 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                       <tfoot>
                         <tr className="bg-gradient-to-r from-purple-100 via-pink-100 to-indigo-100 text-purple-950 font-black text-xs border-t-2 border-purple-400">
                           <td colSpan={3} className="py-1.5 px-2 text-right uppercase border-r border-purple-300 font-extrabold">
-                            {lang === 'bn' ? 'মোট পে-রোল বিল:' : 'Total Payroll:'}
+                            {lang === 'bn' ? 'মোট পে-রোল হিসাব:' : 'Total Payroll:'}
                           </td>
                           <td className="py-1.5 px-2 text-right font-mono border-r border-purple-300 text-purple-950 font-bold">
-                            {formatCurrency(staffComputedList.reduce((s, st) => s + st.baseSalary, 0), lang)}
+                            <div>{formatCurrency(totalBaseSalary, lang)}</div>
+                            {totalEarnedBase !== totalBaseSalary && (
+                              <span className="block text-[9px] text-indigo-800 font-bold">
+                                {lang === 'bn' ? `অর্জিত: ${formatCurrency(totalEarnedBase, lang)}` : `Earned: ${formatCurrency(totalEarnedBase, lang)}`}
+                              </span>
+                            )}
                           </td>
-                          <td colSpan={3} className="border-r border-purple-300"></td>
+                          <td className="py-1.5 px-2 text-center font-mono border-r border-purple-300 text-teal-900 font-bold">
+                            {totalOtHours > 0 ? `${formatNumber(totalOtHours, lang)} hrs` : '-'}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono border-r border-purple-300 text-emerald-900 font-bold">
+                            {totalOtAmount > 0 ? formatCurrency(totalOtAmount, lang) : '-'}
+                          </td>
+                          <td className="py-1.5 px-2 text-right font-mono border-r border-purple-300 text-rose-800 font-bold">
+                            <div>{totalDeductions > 0 ? `-${formatCurrency(totalDeductions, lang)}` : '-'}</div>
+                            {totalAdvance > 0 && (
+                              <span className="block text-[9px] text-rose-900 font-extrabold">
+                                {lang === 'bn' ? `মোট অগ্রিম: ${formatCurrency(totalAdvance, lang)}` : `Advance: ${formatCurrency(totalAdvance, lang)}`}
+                              </span>
+                            )}
+                          </td>
                           <td className="py-1.5 px-2 text-right font-mono text-purple-950 font-black border-r border-purple-300 text-sm">
-                            {formatCurrency(totalPayroll, lang)}
+                            {totalPayroll < 0 ? `-${formatCurrency(Math.abs(totalPayroll), lang)}` : formatCurrency(totalPayroll, lang)}
                           </td>
                           <td className="py-1.5 px-2 text-center text-[10px] font-mono text-purple-900 font-bold">
                             {paidCount}P / {unpaidCount}U
+                          </td>
+                        </tr>
+                        <tr className="bg-slate-900 text-white text-[11px] font-bold">
+                          <td colSpan={9} className="py-2 px-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
+                              <span className="text-indigo-200">
+                                {lang === 'bn' ? 'মোট মাসিক মূল বেতন ও ওটি (Gross Salary):' : 'Total Gross Salary (Base + OT):'}{' '}
+                                <strong className="text-white">{formatCurrency(totalGrossSalary, lang)}</strong>
+                              </span>
+                              <span className="text-amber-300">
+                                {lang === 'bn' ? 'মোট অগ্রিম গ্রহণ (Total Advance):' : 'Total Advance:'}{' '}
+                                <strong className="text-amber-200">-{formatCurrency(totalAdvance, lang)}</strong>
+                              </span>
+                              {totalOtherDeductions > 0 && (
+                                <span className="text-rose-300">
+                                  {lang === 'bn' ? 'লেট/ড্যামেজ কর্তন:' : 'Late/Dmg:'}{' '}
+                                  <strong>-{formatCurrency(totalOtherDeductions, lang)}</strong>
+                                </span>
+                              )}
+                              <span className="text-emerald-300">
+                                {lang === 'bn' ? 'নিট প্রদেয় বেতন (Net Payable):' : 'Net Payable:'}{' '}
+                                <strong className="text-emerald-200 text-xs">
+                                  {totalPayroll < 0 ? `-${formatCurrency(Math.abs(totalPayroll), lang)}` : formatCurrency(totalPayroll, lang)}
+                                </strong>
+                              </span>
+                            </div>
                           </td>
                         </tr>
                       </tfoot>
