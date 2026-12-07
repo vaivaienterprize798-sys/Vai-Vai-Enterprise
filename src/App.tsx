@@ -24,7 +24,8 @@ import { StatementSelectorModal } from './components/StatementSelectorModal';
 import { SecurityComplianceModal } from './components/SecurityComplianceModal';
 import { CloudSyncModal } from './components/CloudSyncModal';
 import { AuthScreen } from './components/AuthScreen';
-import { auth, cloudDbService, ensureCloudAccess, onAccessChanged, onSyncIssue, hasCloudAccess } from './lib/firebase';
+import { auth, db, cloudDbService, ensureCloudAccess, onAccessChanged, onSyncIssue, hasCloudAccess } from './lib/firebase';
+import { doc, getDocFromServer } from 'firebase/firestore';
 import { User } from 'firebase/auth';
 import { RefreshCw, X as CloseIcon } from 'lucide-react';
 import { CURRENT_APP_VERSION, forceUpdateAndReloadApp } from './lib/appUpdate';
@@ -461,8 +462,52 @@ export default function App() {
           if (bo) {
             try { localStorage.setItem('rsr_branch_opening_v1', JSON.stringify({ amount: bo.amount, side: bo.side, date: bo.date })); } catch {}
           }
+          const dokanDoc = Array.isArray(rows)
+            ? rows.find((r: any) => r?.id === 'dokanOpening' || r?.key === 'dokanOpening')
+            : null;
+          if (dokanDoc) {
+            const parsed = Number(dokanDoc.amount ?? dokanDoc.value ?? 0);
+            if (Number.isFinite(parsed)) {
+              try {
+                const nextRaw = JSON.stringify(parsed);
+                if (localStorage.getItem('rsr_dokan_opening_v1') !== nextRaw) {
+                  localStorage.setItem('rsr_dokan_opening_v1', nextRaw);
+                  window.dispatchEvent(new Event('rsr_dokan_opening_updated'));
+                }
+              } catch {}
+            }
+          }
         })
       );
+
+      // One-time migration: ensure pre-existing main device dokanOpening is pushed to cloud if missing
+      if (isMainDevice() && typeof localStorage !== 'undefined' && localStorage.getItem('rsr_dokan_opening_v1') !== null) {
+        getDocFromServer(doc(db, 'appSettings', 'dokanOpening'))
+          .then((snap) => {
+            if (cancelled) return;
+            if (snap.exists()) {
+              const data = snap.data() as any;
+              const parsed = Number(data?.amount ?? data?.value ?? 0);
+              if (Number.isFinite(parsed)) {
+                const nextRaw = JSON.stringify(parsed);
+                if (localStorage.getItem('rsr_dokan_opening_v1') !== nextRaw) {
+                  localStorage.setItem('rsr_dokan_opening_v1', nextRaw);
+                  window.dispatchEvent(new Event('rsr_dokan_opening_updated'));
+                }
+              }
+            } else {
+              const localDokan = storageService.getDokanOpeningBalance();
+              cloudDbService.saveDocument('appSettings', {
+                id: 'dokanOpening',
+                key: 'dokanOpening',
+                value: String(localDokan),
+                amount: localDokan,
+                updatedAt: new Date().toISOString(),
+              }).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
 
       // Company profile live sync
       unsubs.push(

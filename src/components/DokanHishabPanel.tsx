@@ -1,5 +1,5 @@
 import { CompanyAddresses } from './CompanyAddresses';
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Store,
   Plus,
@@ -82,6 +82,21 @@ export const DokanHishabPanel: React.FC<DokanHishabPanelProps> = ({
   // Opening Balance state
   const [openingBalance, setOpeningBalance] = useState<number>(() => storageService.getDokanOpeningBalance());
   const [openingInput, setOpeningInput] = useState<number | string>(openingBalance);
+
+  useEffect(() => {
+    const syncOpening = () => {
+      setOpeningBalance(storageService.getDokanOpeningBalance());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'rsr_dokan_opening_v1' || e.key === null) syncOpening();
+    };
+    window.addEventListener('rsr_dokan_opening_updated', syncOpening);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('rsr_dokan_opening_updated', syncOpening);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
 
   const handleSaveOpeningBalance = (e: React.FormEvent) => {
     e.preventDefault();

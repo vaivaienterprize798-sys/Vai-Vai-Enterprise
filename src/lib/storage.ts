@@ -1028,8 +1028,20 @@ export const storageService = {
   },
 
   setDokanOpeningBalance: (val: number): void => {
-    saveToStorage(STORAGE_KEYS.DOKAN_OPENING, Number(val) || 0);
-    cloudDbService.saveDocument('appSettings', { id: 'dokanOpening', key: 'dokanOpening', value: String(val) }).catch(() => {});
+    const num = Number(val) || 0;
+    saveToStorage(STORAGE_KEYS.DOKAN_OPENING, num);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('rsr_dokan_opening_updated'));
+    }
+    const docData = {
+      id: 'dokanOpening',
+      key: 'dokanOpening',
+      value: String(num),
+      amount: num,
+      updatedAt: new Date().toISOString(),
+    };
+    queuePendingWrites([{ col: 'appSettings', id: 'dokanOpening', data: stampForCloud(docData) }]);
+    cloudDbService.saveDocument('appSettings', docData).catch(() => {});
   },
 
   // Missing Backup/Restore & Reset Methods
@@ -1055,6 +1067,7 @@ export const storageService = {
       workerConversions: storageService.getWorkerConversions(),
       thirdParties: storageService.getThirdParties(),
       chinaDirectPayments: storageService.getChinaDirectPayments(),
+      dokanOpening: storageService.getDokanOpeningBalance(),
     };
     return JSON.stringify(backup, null, 2);
   },
@@ -1099,6 +1112,10 @@ export const storageService = {
       if (parsed.workerConversions) saveToStorage(STORAGE_KEYS.WORKER_CONVERSIONS, parsed.workerConversions);
       if (parsed.thirdParties) saveToStorage(STORAGE_KEYS.THIRD_PARTIES, parsed.thirdParties);
       if (parsed.chinaDirectPayments) saveToStorage(STORAGE_KEYS.CHINA_DIRECT_PAYMENTS, parsed.chinaDirectPayments);
+      if ('dokanOpening' in parsed && parsed.dokanOpening !== undefined && parsed.dokanOpening !== null) {
+        saveToStorage(STORAGE_KEYS.DOKAN_OPENING, Number(parsed.dokanOpening) || 0);
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event('rsr_dokan_opening_updated'));
+      }
       // A device that restores a backup owns that data: make it the MAIN device.
       // Otherwise a fresh install (e.g. new Windows) stays "secondary" and the
       // live cloud listeners filter out every old record and wipe the restored data to 0.
@@ -1301,6 +1318,22 @@ export const storageService = {
     const items: { col: string; id: string; data: any }[] = [
       { col: 'company', id: 'main', data: storageService.getCompanyInfo() },
     ];
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(STORAGE_KEYS.DOKAN_OPENING) !== null) {
+        const num = storageService.getDokanOpeningBalance();
+        items.push({
+          col: 'appSettings',
+          id: 'dokanOpening',
+          data: {
+            id: 'dokanOpening',
+            key: 'dokanOpening',
+            value: String(num),
+            amount: num,
+            updatedAt: new Date().toISOString(),
+          },
+        });
+      }
+    } catch {}
     for (const s of sources) {
       for (const it of s.data || []) {
         if (it && it.id) items.push({ col: s.key, id: String(it.id), data: it });
@@ -1382,6 +1415,21 @@ export const storageService = {
         }
       } catch (e) {
         console.warn('[Download] company profile notice:', e);
+      }
+
+      try {
+        const dokanDoc = await withTimeout(getDoc(doc(db, 'appSettings', 'dokanOpening')), 15000, 'Dokan Opening Download');
+        if (dokanDoc.exists()) {
+          const data = dokanDoc.data() as any;
+          const parsed = Number(data?.amount ?? data?.value ?? 0);
+          if (Number.isFinite(parsed)) {
+            saveToStorage(STORAGE_KEYS.DOKAN_OPENING, parsed);
+            if (typeof window !== 'undefined') window.dispatchEvent(new Event('rsr_dokan_opening_updated'));
+            total += 1;
+          }
+        }
+      } catch (e) {
+        console.warn('[Download] dokan opening notice:', e);
       }
 
       return { success: true, count: total };

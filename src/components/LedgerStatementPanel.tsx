@@ -1,5 +1,5 @@
 import { CompanyAddresses } from './CompanyAddresses';
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { Printer, Download, Calendar, RotateCcw, BookOpen, Wallet, MapPin, Phone } from 'lucide-react';
 import { CarExpense, CompanyInfo, DokanPayment, Invoice, Language, Party, PettyCashExpense } from '../types';
 import { formatCurrency, formatDate } from '../lib/translations';
@@ -417,13 +417,36 @@ _${companyName}_`;
 /* ============================ Party Ledger ============================ */
 const SHOP_ID = '__shop__';
 
-export const shopStatementEntries = (dokanInvoices: Invoice[], dokanPayments: DokanPayment[], lang: Language): StatementEntry[] => [
+const formatDokanInvoiceParticulars = (inv: Invoice, lang: Language, parties?: Party[]): string => {
+  const baseLabel = lang === 'bn' ? 'দোকান ক্রয় ইনভয়েস' : 'Shop Purchase Invoice';
+  const matchedParty = inv.partyId ? parties?.find((p) => p.id === inv.partyId) : undefined;
+  const rawName = (inv.partyName || matchedParty?.name || '').trim();
+  const rawAddr = (inv.partyAddress || matchedParty?.address || '').trim();
+  const isGenericPlaceholder =
+    rawName === 'দোকান ক্রয়' ||
+    rawName === 'দোকান ক্রয়' ||
+    rawName.toLowerCase() === 'shop purchase';
+  const partyInfo = [
+    rawName && (!isGenericPlaceholder || rawAddr) ? rawName : '',
+    rawAddr,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return partyInfo ? `${baseLabel} — ${partyInfo}` : baseLabel;
+};
+
+export const shopStatementEntries = (
+  dokanInvoices: Invoice[],
+  dokanPayments: DokanPayment[],
+  lang: Language,
+  parties?: Party[]
+): StatementEntry[] => [
   ...dokanInvoices.map((inv) => ({
     id: inv.id,
     date: inv.date,
     createdAt: inv.createdAt,
     refNo: inv.invoiceNo,
-    particulars: lang === 'bn' ? 'দোকান ক্রয় ইনভয়েস' : 'Shop Purchase Invoice',
+    particulars: formatDokanInvoiceParticulars(inv, lang, parties),
     dr: Number(inv.netInvoiceAmount || inv.grandTotal || 0),
     cr: Number(inv.paidAmount || 0),
     invoice: inv,
@@ -450,12 +473,39 @@ export const PartyLedgerStatement: React.FC<{
 }> = ({ parties, invoices, dokanInvoices, dokanPayments, lang, companyInfo, onViewInvoice }) => {
   const [partyId, setPartyId] = useState<string>(SHOP_ID);
   const [filter, setFilter] = useState<PeriodFilter>(ALL_TIME);
+  const [dokanOpening, setDokanOpening] = useState<number>(() => storageService.getDokanOpeningBalance());
+
+  useEffect(() => {
+    const syncOpening = () => {
+      setDokanOpening(storageService.getDokanOpeningBalance());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'rsr_dokan_opening_v1' || e.key === null) syncOpening();
+    };
+    window.addEventListener('rsr_dokan_opening_updated', syncOpening);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('rsr_dokan_opening_updated', syncOpening);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
   const party = parties.find((p) => p.id === partyId) || null;
 
   const { entries, baseOpening } = useMemo(() => {
-    if (party) return { entries: partyStatementEntries(party, invoices, lang), baseOpening: partyNaturalOpening(party) };
-    return { entries: shopStatementEntries(dokanInvoices, dokanPayments, lang), baseOpening: storageService.getDokanOpeningBalance() };
-  }, [party, invoices, dokanInvoices, dokanPayments, lang]);
+    if (party) {
+      const pEntries = partyStatementEntries(party, invoices, lang).map((e) =>
+        e.invoice?.type === 'dokan'
+          ? { ...e, particulars: formatDokanInvoiceParticulars(e.invoice, lang, parties) }
+          : e
+      );
+      return { entries: pEntries, baseOpening: partyNaturalOpening(party) };
+    }
+    return {
+      entries: shopStatementEntries(dokanInvoices, dokanPayments, lang, parties),
+      baseOpening: dokanOpening,
+    };
+  }, [party, parties, invoices, dokanInvoices, dokanPayments, lang, dokanOpening]);
 
   const statement = useMemo(() => buildPeriodStatement(entries, baseOpening, filter.from || undefined, filter.to || undefined), [entries, baseOpening, filter]);
   const months = useMemo(() => monthsFromEntries(entries), [entries]);
