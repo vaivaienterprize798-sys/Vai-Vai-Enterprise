@@ -1,6 +1,6 @@
 import { Invoice, InvoiceType, InvoiceMode, Language } from '../types';
 import { storageService } from './storage';
-export { resolveInvoiceType } from './ledger';
+export { resolveInvoiceType, isPaymentVoucher } from './ledger';
 
 /**
  * Returns the standardized prefix for an invoice based on its type and transaction mode.
@@ -94,15 +94,6 @@ export const generateNextPaymentVoucherNo = (direction: 'receive' | 'pay', exist
     list.map((i) => i?.invoiceNo)
   );
 };
-
-/** True when an invoice is actually a party payment voucher (no products). */
-export const isPaymentVoucher = (inv: Invoice): boolean =>
-  !!inv &&
-  (inv.voucherKind === 'payment_received' ||
-    inv.voucherKind === 'payment_given' ||
-    (Number(inv.netInvoiceAmount) === 0 &&
-      Number(inv.paidAmount) > 0 &&
-      (inv.items || []).every((it) => it.code === 'PAY-IN' || it.code === 'PAY-OUT' || !it.total)));
 
 /** True when another invoice (different id) already uses this number. */
 export const isInvoiceNoTaken = (invoiceNo: string, invoices: Invoice[], selfId?: string): boolean => {

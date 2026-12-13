@@ -51,7 +51,8 @@ import {
   MonthlyAvgConfig,
   saveMonthlyAvgConfig,
 } from '../lib/monthlyAverageCost';
-import { storageService, cleanStockQty } from '../lib/storage';
+import { storageService, cleanStockQty, cleanStockRate } from '../lib/storage';
+import { isPaymentVoucher } from '../lib/invoiceUtils';
 import { partiesWithBalance } from '../lib/partyPrint';
 import { computePartyLedger, signedToNatural, partyNaturalOpening, balanceBefore } from '../lib/ledger';
 import { executePrint, exportElementToPdf } from '../lib/printUtils';
@@ -238,7 +239,7 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
 
   const stockValuation = useMemo(() => {
     return stockView.reduce(
-      (s, it) => s + it.quantity * (it.purchaseAvgRate ?? it.purchaseRate ?? 0),
+      (s, it) => s + it.quantity * cleanStockRate(it.purchaseAvgRate ?? it.purchaseRate ?? it.manualRate ?? 0),
       0
     );
   }, [stockView]);
@@ -364,24 +365,30 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
   };
 
   // Helper to dynamically calculate Today's Purchase (Stock In) and Today's Sale (Stock Out) per item
-  const getTodayItemStats = (itemCode: string, itemNameBn: string, itemNameEn: string) => {
+  const getTodayItemStats = (itemCode: string, itemNameBn: string, itemNameEn: string, itemUnit: 'pcs' | 'kg' = 'pcs') => {
     let todayIn = 0;
     let todayOut = 0;
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+    const c = norm(itemCode);
+    const bn = norm(itemNameBn);
+    const en = norm(itemNameEn);
 
-    const todayInvoices = allInvoices.filter((inv) => inv.date === todayStr);
+    const todayInvoices = allInvoices.filter((inv) => !isPaymentVoucher(inv) && inv.date === todayStr);
 
     todayInvoices.forEach((inv) => {
       inv.items?.forEach((it) => {
-        const codeMatch = it.code && itemCode && it.code.trim().toUpperCase() === itemCode.trim().toUpperCase();
-        const nameMatch =
-          (it.name && itemNameBn && it.name.trim().toLowerCase() === itemNameBn.trim().toLowerCase()) ||
-          (it.name && itemNameEn && it.name.trim().toLowerCase() === itemNameEn.trim().toLowerCase());
+        const ic = norm(it.code);
+        const inm = norm(it.name);
+        const matched = c && ic ? ic === c : !!inm && ((!!bn && inm === bn) || (!!en && inm === en));
 
-        if (codeMatch || nameMatch) {
+        if (matched) {
+          const rawQty = Number(it.quantity) || 0;
+          const lineUnit = (it.unit || '').trim().toLowerCase();
+          const qty = lineUnit === 'gm' && itemUnit === 'kg' ? cleanStockQty(rawQty / 1000) : cleanStockQty(rawQty);
           if (inv.mode === 'purchase') {
-            todayIn += Number(it.quantity) || 0;
+            todayIn = cleanStockQty(todayIn + qty);
           } else if (inv.mode === 'sales') {
-            todayOut += Number(it.quantity) || 0;
+            todayOut = cleanStockQty(todayOut + qty);
           }
         }
       });
@@ -393,11 +400,14 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
   const { todayTotalIn, todayTotalOut } = useMemo(() => {
     let inSum = 0;
     let outSum = 0;
-    const todayInvoices = allInvoices.filter((inv) => inv.date === todayStr);
+    const todayInvoices = allInvoices.filter((inv) => !isPaymentVoucher(inv) && inv.date === todayStr);
     todayInvoices.forEach((inv) => {
       inv.items?.forEach((it) => {
-        if (inv.mode === 'purchase') inSum += Number(it.quantity) || 0;
-        else if (inv.mode === 'sales') outSum += Number(it.quantity) || 0;
+        const rawQty = Number(it.quantity) || 0;
+        const lineUnit = (it.unit || '').trim().toLowerCase();
+        const qty = lineUnit === 'gm' ? cleanStockQty(rawQty / 1000) : cleanStockQty(rawQty);
+        if (inv.mode === 'purchase') inSum = cleanStockQty(inSum + qty);
+        else if (inv.mode === 'sales') outSum = cleanStockQty(outSum + qty);
       });
     });
     return { todayTotalIn: inSum, todayTotalOut: outSum };
@@ -960,8 +970,8 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                 </thead>
                 <tbody>
                   {stockView.map((it, idx) => {
-                    const effectiveRate = it.purchaseAvgRate ?? it.purchaseRate ?? 0;
-                    const { todayIn, todayOut } = getTodayItemStats(it.code, it.nameBn, it.nameEn);
+                    const effectiveRate = cleanStockRate(it.purchaseAvgRate ?? it.purchaseRate ?? it.manualRate ?? 0);
+                    const { todayIn, todayOut } = getTodayItemStats(it.code, it.nameBn, it.nameEn, it.unit);
                     return (
                       <tr key={it.id} className="border-b border-emerald-100 hover:bg-emerald-50/40">
                         <td className="py-1 px-1.5 border-r border-emerald-100 text-center font-mono text-[11px] text-slate-500">
@@ -1001,10 +1011,10 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                       {lang === 'bn' ? 'সর্বমোট স্টক ও ক্রয়-বিক্রয়:' : 'Total Stock & Today In/Out:'}
                     </td>
                     <td className="py-1.5 px-1.5 text-center font-mono text-emerald-900 border-r border-emerald-300 font-bold">
-                      {todayTotalIn > 0 ? `+${formatNumber(todayTotalIn, lang)}` : '-'}
+                      {todayTotalIn > 0 ? `+${formatSheetNumber(todayTotalIn, lang)}` : '-'}
                     </td>
                     <td className="py-1.5 px-1.5 text-center font-mono text-blue-900 border-r border-emerald-300 font-bold">
-                      {todayTotalOut > 0 ? `-${formatNumber(todayTotalOut, lang)}` : '-'}
+                      {todayTotalOut > 0 ? `-${formatSheetNumber(todayTotalOut, lang)}` : '-'}
                     </td>
                     <td className="py-1.5 px-1.5 text-center font-mono border-r border-emerald-300 text-emerald-950 font-black leading-tight">
                       {stockViewPcs > 0 && (
@@ -2525,7 +2535,7 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
               const isProf = netProf >= 0;
               const roiPct = totalInvestmentOutflow > 0 ? (netProf / totalInvestmentOutflow) * 100 : 0;
               const profitMarginPct = totalSales > 0 ? (netProf / totalSales) * 100 : 0;
-              const stockValuation = stock.reduce((s, st) => s + st.quantity * (st.purchaseAvgRate ?? st.purchaseRate ?? 0), 0);
+              const stockValuation = stock.reduce((s, st) => s + st.quantity * cleanStockRate(st.purchaseAvgRate ?? st.purchaseRate ?? st.manualRate ?? 0), 0);
 
               return (
                 <div className="space-y-4">

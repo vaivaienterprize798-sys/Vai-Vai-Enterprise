@@ -24,7 +24,7 @@ import {
   ThirdParty,
   ChinaDirectPayment,
 } from '../types';
-import { withComputedBalance, withComputedBalances, resolveInvoiceType } from './ledger';
+import { withComputedBalance, withComputedBalances, resolveInvoiceType, isPaymentVoucher } from './ledger';
 import { cloudDbService, auth, db, handleFirestoreError, OperationType, ensureCloudAccess, withTimeout, queuePendingWrites, flushPendingWrites, clearPendingIncrement, clearPendingWrite } from './firebase';
 import { collection, getDocs, getDoc, writeBatch, doc } from 'firebase/firestore';
 import { filterForDevice, stampForCloud, setDeviceRole } from './deviceRole';
@@ -147,77 +147,121 @@ export const cleanStockRate = (val: number | string | undefined | null): number 
   return Math.round((n + Number.EPSILON) * 100) / 100;
 };
 
+const matchInvoiceLineToStock = (
+  stockItem: Pick<StockItem, 'code' | 'nameBn' | 'nameEn'>,
+  it: any
+): boolean => {
+  if (!it) return false;
+  const norm = (v?: string) => (v || '').trim().toLowerCase();
+  const c = norm(stockItem?.code);
+  const bn = norm(stockItem?.nameBn);
+  const en = norm(stockItem?.nameEn);
+  const ic = norm(it.code);
+  const inm = norm(it.name);
+  if (c && ic) return ic === c;
+  return !!inm && ((!!bn && inm === bn) || (!!en && inm === en));
+};
+
+const toStockUnitQtyAndValue = (it: any, stockUnit: 'pcs' | 'kg'): { qty: number; value: number } => {
+  const rawQty = Number(it?.quantity) || 0;
+  if (rawQty <= 0) return { qty: 0, value: 0 };
+  const unitPrice = Number(it?.unitPrice) || 0;
+  const lineUnit = (it?.unit || '').trim().toLowerCase();
+  if (lineUnit === 'gm' && stockUnit === 'kg') {
+    const qtyKg = cleanStockQty(rawQty / 1000);
+    const val =
+      unitPrice > 0
+        ? it?.rateBasis === 'per_gm'
+          ? rawQty * unitPrice
+          : (rawQty / 1000) * unitPrice
+        : Number(it?.total) || 0;
+    return { qty: qtyKg, value: val };
+  }
+  const qty = cleanStockQty(rawQty);
+  const val = unitPrice > 0 ? qty * unitPrice : Number(it?.total) || 0;
+  return { qty, value: val };
+};
+
 /**
  * All-time weighted average purchase rate for a stock item, derived from the FULL
  * purchase invoice history: (sum of purchased qty * unit price) / (sum of purchased qty).
  * Sales never affect it and an empty stock never resets it. This is the single source
  * of truth for the average rate, so editing or deleting any invoice can never drift it.
  *
- * When a user manually sets or edits a rate on a stock item (manualRate and rateUpdatedAt),
- * that manual rate is respected and preserved. Any new purchase invoices created AFTER
- * rateUpdatedAt will move the average rate forward with the manual rate as the base.
+ * When a user explicitly sets a manual rate on a stock item (manualRate and rateUpdatedAt),
+ * that manual rate + fixed manualBaseQty acts as the baseline, and any new purchase invoices
+ * created AFTER rateUpdatedAt update the weighted average without sales ever shifting it.
  * Returns null when the item has no purchase records and no manual rate, so opening rates survive.
  */
-export const computeEffectiveStockRate = (stockItem: StockItem): number | null => {
-  const norm = (v?: string) => (v || '').trim().toLowerCase();
-  const c = norm(stockItem?.code);
-  const bn = norm(stockItem?.nameBn);
-  const en = norm(stockItem?.nameEn);
+export const computeEffectiveStockRate = (
+  stockItem: StockItem,
+  invoicesInput?: Invoice[]
+): number | null => {
   const rateUpdatedAt = Number(stockItem?.rateUpdatedAt || 0);
-  const manualRate = stockItem?.manualRate != null && Number(stockItem.manualRate) > 0 ? cleanStockRate(stockItem.manualRate) : null;
+  const manualRate =
+    stockItem?.manualRate != null && Number(stockItem.manualRate) > 0
+      ? cleanStockRate(stockItem.manualRate)
+      : null;
+  const stockUnit: 'pcs' | 'kg' = stockItem?.unit === 'kg' ? 'kg' : 'pcs';
 
-  const invoices = storageService.getInvoices();
+  const invoices = Array.isArray(invoicesInput) ? invoicesInput : storageService.getInvoices();
 
-  // If user explicitly set a manual rate:
+  // If user explicitly set a manual rate baseline:
   if (manualRate !== null && rateUpdatedAt > 0) {
-    let postQty = 0;
-    let postValue = 0;
+    let postPurchaseQty = 0;
+    let postPurchaseValue = 0;
+    let postSalesQty = 0;
     for (const inv of invoices) {
-      if (inv?.mode !== 'purchase' || !Array.isArray(inv.items)) continue;
+      if (!inv || isPaymentVoucher(inv) || !Array.isArray(inv.items)) continue;
+      if (inv.mode !== 'purchase' && inv.mode !== 'sales') continue;
       const invTime = inv.createdAt ? new Date(inv.createdAt).getTime() : 0;
       if (invTime <= rateUpdatedAt) continue; // Only count invoices created AFTER manual edit
       for (const it of inv.items) {
-        if (!it) continue;
-        const ic = norm(it.code);
-        const inm = norm(it.name);
-        const matched = (!!c && !!ic && ic === c) || (!!inm && ((!!bn && inm === bn) || (!!en && inm === en)));
-        if (!matched) continue;
-        const q = cleanStockQty(it.quantity);
-        postQty += q;
-        postValue += q * (Number(it.unitPrice) || 0);
+        if (!matchInvoiceLineToStock(stockItem, it)) continue;
+        const { qty, value } = toStockUnitQtyAndValue(it, stockUnit);
+        if (qty <= 0) continue;
+        if (inv.mode === 'purchase') {
+          postPurchaseQty = cleanStockQty(postPurchaseQty + qty);
+          postPurchaseValue += value;
+        } else {
+          postSalesQty = cleanStockQty(postSalesQty + qty);
+        }
       }
     }
-    // If no new purchase invoices arrived after manual edit, user's manual rate is the exact rate!
-    if (postQty <= 0) return manualRate;
-    // If new purchase invoices arrived after manual edit, compute weighted average starting from the manual baseline:
-    const baseQty = Math.max(0, cleanStockQty(stockItem.quantity) - postQty);
-    const totalQty = baseQty + postQty;
+    // If no new purchase invoices arrived after manual edit, user's manual rate is exact (sales never alter it)
+    if (postPurchaseQty <= 0) return manualRate;
+    // Fixed baseline qty at the moment manual rate was set (or reconstructed invariant to sales)
+    const baseQty =
+      stockItem.manualBaseQty != null
+        ? Math.max(0, cleanStockQty(stockItem.manualBaseQty))
+        : Math.max(0, cleanStockQty(cleanStockQty(stockItem.quantity) - postPurchaseQty + postSalesQty));
+    const totalQty = cleanStockQty(baseQty + postPurchaseQty);
     if (totalQty <= 0) return manualRate;
-    return cleanStockRate((baseQty * manualRate + postValue) / totalQty);
+    return cleanStockRate((baseQty * manualRate + postPurchaseValue) / totalQty);
   }
 
-  // Standard case: derive from full purchase invoice history
+  // Standard case: derive from full purchase invoice history (total purchase value / total purchased qty)
   let qty = 0;
   let value = 0;
   for (const inv of invoices) {
-    if (inv?.mode !== 'purchase' || !Array.isArray(inv.items)) continue;
+    if (!inv || inv.mode !== 'purchase' || isPaymentVoucher(inv) || !Array.isArray(inv.items)) continue;
     for (const it of inv.items) {
-      if (!it) continue;
-      const ic = norm(it.code);
-      const inm = norm(it.name);
-      const matched = (!!c && !!ic && ic === c) || (!!inm && ((!!bn && inm === bn) || (!!en && inm === en)));
-      if (!matched) continue;
-      const q = cleanStockQty(it.quantity);
-      qty += q;
-      value += q * (Number(it.unitPrice) || 0);
+      if (!matchInvoiceLineToStock(stockItem, it)) continue;
+      const converted = toStockUnitQtyAndValue(it, stockUnit);
+      if (converted.qty <= 0) continue;
+      qty = cleanStockQty(qty + converted.qty);
+      value += converted.value;
     }
   }
   if (qty <= 0) return null;
   return cleanStockRate(value / qty);
 };
 
-export const computeAllTimeAvgRateForItem = (stockItem: StockItem): number | null => {
-  return computeEffectiveStockRate(stockItem);
+export const computeAllTimeAvgRateForItem = (
+  stockItem: StockItem,
+  invoicesInput?: Invoice[]
+): number | null => {
+  return computeEffectiveStockRate(stockItem, invoicesInput);
 };
 
 // API Service Wrapper for Local Database
@@ -311,6 +355,7 @@ export const storageService = {
       purchaseRate: cleanStockRate(s?.purchaseRate ?? s?.purchaseAvgRate ?? s?.manualRate ?? 0),
       manualRate: s?.manualRate !== undefined && s?.manualRate !== null ? cleanStockRate(s.manualRate) : undefined,
       rateUpdatedAt: s?.rateUpdatedAt ? Number(s.rateUpdatedAt) : undefined,
+      manualBaseQty: s?.manualBaseQty !== undefined && s?.manualBaseQty !== null ? cleanStockQty(s.manualBaseQty) : undefined,
       openingQty: cleanStockQty(s?.openingQty || 0),
       minAlertQty: cleanStockQty(s?.minAlertQty ?? 10),
       sortOrder: s?.sortOrder ?? idx + 1,
@@ -333,6 +378,7 @@ export const storageService = {
       purchaseRate: cleanStockRate(s?.purchaseRate ?? s?.purchaseAvgRate ?? s?.manualRate ?? 0),
       manualRate: s?.manualRate !== undefined && s?.manualRate !== null ? cleanStockRate(s.manualRate) : undefined,
       rateUpdatedAt: s?.rateUpdatedAt ? Number(s.rateUpdatedAt) : undefined,
+      manualBaseQty: s?.manualBaseQty !== undefined && s?.manualBaseQty !== null ? cleanStockQty(s.manualBaseQty) : undefined,
       openingQty: cleanStockQty(s?.openingQty || 0),
       minAlertQty: cleanStockQty(s?.minAlertQty ?? 10),
       sortOrder: s?.sortOrder ?? idx + 1,
@@ -351,13 +397,19 @@ export const storageService = {
     const now = Date.now();
     const cleanQty = cleanStockQty(item.quantity);
     const cleanRate = cleanStockRate(item.purchaseAvgRate ?? item.purchaseRate ?? item.manualRate ?? 0);
+    const hasManualOverride = item.manualRate !== undefined && item.rateUpdatedAt !== undefined && Number(item.rateUpdatedAt) > 0;
     const itemWithAvg: StockItem = {
       ...item,
       quantity: cleanQty,
       purchaseRate: cleanRate,
       purchaseAvgRate: cleanRate,
-      manualRate: cleanRate,
-      rateUpdatedAt: item.rateUpdatedAt || now,
+      manualRate: hasManualOverride ? cleanStockRate(item.manualRate) : undefined,
+      rateUpdatedAt: hasManualOverride ? Number(item.rateUpdatedAt) : undefined,
+      manualBaseQty: hasManualOverride
+        ? item.manualBaseQty !== undefined
+          ? cleanStockQty(item.manualBaseQty)
+          : cleanQty
+        : undefined,
       openingQty: cleanStockQty(item.openingQty || 0),
       sortOrder: item.sortOrder ?? (idx >= 0 ? stock[idx].sortOrder ?? (idx + 1) : stock.length + 1),
       _syncedAt: now,
@@ -412,7 +464,7 @@ export const storageService = {
    * Multiple lines of the same product in one invoice are aggregated.
    */
   applyInvoiceToStock: (invoice: Invoice, direction: 1 | -1 = 1): void => {
-    if (!invoice || !Array.isArray(invoice.items)) return;
+    if (!invoice || isPaymentVoucher(invoice) || !Array.isArray(invoice.items)) return;
     const isPurchase = invoice.mode === 'purchase';
     const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0];
     const norm = (v?: string) => (v || '').trim().toLowerCase();
@@ -434,7 +486,7 @@ export const storageService = {
     for (const it of invoice.items) {
       const target = lineTarget(it);
       if (!target) continue;
-      const q = cleanStockQty(it.quantity);
+      const { qty: q } = toStockUnitQtyAndValue(it, target.unit === 'kg' ? 'kg' : 'pcs');
       if (q <= 0) continue;
       deltas.set(target.id, cleanStockQty((deltas.get(target.id) || 0) + q));
     }
@@ -447,10 +499,21 @@ export const storageService = {
       if (!qty) return stockItem;
       const delta = cleanStockQty(sign * qty);
       const oldQty = cleanStockQty(stockItem.quantity);
+      const nextQty = cleanStockQty(oldQty + delta);
       const oldAvg = cleanStockRate(stockItem.purchaseAvgRate ?? stockItem.purchaseRate ?? stockItem.manualRate ?? 0);
-      const historyAvg = computeEffectiveStockRate(stockItem);
-      const newAvg = cleanStockRate(historyAvg != null ? historyAvg : oldAvg);
-      const next = { ...stockItem, quantity: cleanStockQty(oldQty + delta), purchaseAvgRate: newAvg, purchaseRate: newAvg, lastUpdated };
+      // Sales never change purchaseAvgRate; only purchase movements recompute from full history
+      let newAvg = oldAvg;
+      if (isPurchase) {
+        const historyAvg = computeEffectiveStockRate({ ...stockItem, quantity: nextQty });
+        newAvg = cleanStockRate(historyAvg != null ? historyAvg : oldAvg);
+      }
+      const next: StockItem = {
+        ...stockItem,
+        quantity: nextQty,
+        purchaseAvgRate: newAvg,
+        purchaseRate: newAvg,
+        lastUpdated,
+      };
       changes.push({ item: next, delta });
       return next;
     });
@@ -470,14 +533,13 @@ export const storageService = {
       const hist = computeEffectiveStockRate(item);
       if (hist == null) return item;
       const cleanHist = cleanStockRate(hist);
-      const cur = cleanStockRate(item.purchaseAvgRate ?? item.purchaseRate ?? item.manualRate ?? 0);
-      if (Math.abs(cur - cleanHist) <= 0.005) return item;
+      const curAvg = cleanStockRate(item.purchaseAvgRate ?? 0);
+      const curRate = cleanStockRate(item.purchaseRate ?? 0);
+      if (Math.abs(curAvg - cleanHist) <= 0.005 && Math.abs(curRate - cleanHist) <= 0.005) return item;
       const next: StockItem = {
         ...item,
         purchaseAvgRate: cleanHist,
         purchaseRate: cleanHist,
-        manualRate: item.manualRate !== undefined ? cleanStockRate(item.manualRate) : cleanHist,
-        rateUpdatedAt: item.rateUpdatedAt,
       };
       fixed.push(next);
       return next;
@@ -494,6 +556,7 @@ export const storageService = {
             purchaseRate: stk.purchaseRate,
             manualRate: stk.manualRate,
             rateUpdatedAt: stk.rateUpdatedAt,
+            manualBaseQty: stk.manualBaseQty,
           } as any).catch(() => {})
         );
       }

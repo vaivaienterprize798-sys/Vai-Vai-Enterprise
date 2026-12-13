@@ -30,6 +30,7 @@ import {
   formatSheetDecimal,
 } from '../lib/translations';
 import { storageService, cleanStockQty, cleanStockRate } from '../lib/storage';
+import { isPaymentVoucher } from '../lib/invoiceUtils';
 import { CompanyLogo } from './CompanyLogo';
 import { WhatsAppShareDropdown } from './WhatsAppShareDropdown';
 
@@ -91,26 +92,32 @@ export const StockPanel: React.FC<StockPanelProps> = ({
   };
 
   const periodInvoices = useMemo(() => {
-    return allInvoices.filter((inv) => isInvoiceInPeriod(inv.date));
+    return allInvoices.filter((inv) => !isPaymentVoucher(inv) && isInvoiceInPeriod(inv.date));
   }, [allInvoices, filterPeriodMode, selectedMonth, selectedDate, todayStr]);
 
   // Helper to dynamically calculate Purchase (Stock In) and Sale (Stock Out) per item for selected period
-  const getItemStats = (itemCode: string, itemNameBn: string, itemNameEn: string) => {
+  const getItemStats = (itemCode: string, itemNameBn: string, itemNameEn: string, itemUnit: 'pcs' | 'kg' = 'pcs') => {
     let stockIn = 0;
     let stockOut = 0;
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+    const c = norm(itemCode);
+    const bn = norm(itemNameBn);
+    const en = norm(itemNameEn);
 
     periodInvoices.forEach((inv) => {
       inv.items?.forEach((it) => {
-        const codeMatch = it.code && itemCode && it.code.trim().toUpperCase() === itemCode.trim().toUpperCase();
-        const nameMatch =
-          (it.name && itemNameBn && it.name.trim().toLowerCase() === itemNameBn.trim().toLowerCase()) ||
-          (it.name && itemNameEn && it.name.trim().toLowerCase() === itemNameEn.trim().toLowerCase());
+        const ic = norm(it.code);
+        const inm = norm(it.name);
+        const matched = c && ic ? ic === c : !!inm && ((!!bn && inm === bn) || (!!en && inm === en));
 
-        if (codeMatch || nameMatch) {
+        if (matched) {
+          const rawQty = Number(it.quantity) || 0;
+          const lineUnit = (it.unit || '').trim().toLowerCase();
+          const qty = lineUnit === 'gm' && itemUnit === 'kg' ? cleanStockQty(rawQty / 1000) : cleanStockQty(rawQty);
           if (inv.mode === 'purchase') {
-            stockIn += Number(it.quantity) || 0;
+            stockIn = cleanStockQty(stockIn + qty);
           } else if (inv.mode === 'sales') {
-            stockOut += Number(it.quantity) || 0;
+            stockOut = cleanStockQty(stockOut + qty);
           }
         }
       });
@@ -125,8 +132,11 @@ export const StockPanel: React.FC<StockPanelProps> = ({
     let outSum = 0;
     periodInvoices.forEach((inv) => {
       inv.items?.forEach((it) => {
-        if (inv.mode === 'purchase') inSum += Number(it.quantity) || 0;
-        else if (inv.mode === 'sales') outSum += Number(it.quantity) || 0;
+        const rawQty = Number(it.quantity) || 0;
+        const lineUnit = (it.unit || '').trim().toLowerCase();
+        const qty = lineUnit === 'gm' ? cleanStockQty(rawQty / 1000) : cleanStockQty(rawQty);
+        if (inv.mode === 'purchase') inSum = cleanStockQty(inSum + qty);
+        else if (inv.mode === 'sales') outSum = cleanStockQty(outSum + qty);
       });
     });
     return { periodTotalIn: inSum, periodTotalOut: outSum };
@@ -230,7 +240,7 @@ export const StockPanel: React.FC<StockPanelProps> = ({
     setFormOpeningQty(cleanStockQty(item.openingQty || 0));
     setFormQuantity(cleanStockQty(item.quantity));
     setFormUnit(item.unit);
-    setFormPurchaseRate(cleanStockRate(item.manualRate ?? item.purchaseAvgRate ?? item.purchaseRate ?? 0));
+    setFormPurchaseRate(cleanStockRate(item.purchaseAvgRate ?? item.purchaseRate ?? item.manualRate ?? 0));
     setFormMinAlert(cleanStockQty(item.minAlertQty));
     setIsModalOpen(true);
   };
@@ -246,6 +256,12 @@ export const StockPanel: React.FC<StockPanelProps> = ({
     const cleanedRate = cleanStockRate(formPurchaseRate);
     const cleanedOpening = cleanStockQty(formOpeningQty);
     const now = Date.now();
+    const prevRate = editingItem
+      ? cleanStockRate(editingItem.purchaseAvgRate ?? editingItem.purchaseRate ?? editingItem.manualRate ?? 0)
+      : 0;
+    const rateChanged = editingItem
+      ? Math.abs(cleanedRate - prevRate) > 0.005
+      : cleanedQty > 0 && cleanedRate > 0;
 
     const newItem: StockItem = {
       id: editingItem ? editingItem.id : `stk-${now}`,
@@ -256,12 +272,32 @@ export const StockPanel: React.FC<StockPanelProps> = ({
       openingQty: cleanedOpening,
       quantity: cleanedQty,
       unit: formUnit,
-      purchaseRate: cleanedRate,
-      purchaseAvgRate: cleanedRate,
-      manualRate: cleanedRate,
-      rateUpdatedAt: now,
+      purchaseRate: editingItem && !rateChanged ? prevRate : cleanedRate,
+      purchaseAvgRate: editingItem && !rateChanged ? prevRate : cleanedRate,
+      manualRate: editingItem
+        ? rateChanged
+          ? cleanedRate
+          : editingItem.manualRate
+        : rateChanged
+        ? cleanedRate
+        : undefined,
+      rateUpdatedAt: editingItem
+        ? rateChanged
+          ? now
+          : editingItem.rateUpdatedAt
+        : rateChanged
+        ? now
+        : undefined,
+      manualBaseQty: editingItem
+        ? rateChanged
+          ? cleanedQty
+          : editingItem.manualBaseQty
+        : rateChanged
+        ? cleanedQty
+        : undefined,
       saleRate: 0,
       minAlertQty: Number(formMinAlert) || 10,
+      sortOrder: editingItem ? editingItem.sortOrder : undefined,
       lastUpdated: new Date(now - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0],
       _syncedAt: now,
     };
@@ -328,7 +364,7 @@ export const StockPanel: React.FC<StockPanelProps> = ({
   // Overall totals based on Purchase Rate
   const totalValuation = useMemo(() => {
     return stock.reduce(
-      (acc, it) => acc + it.quantity * (it.purchaseAvgRate ?? it.purchaseRate ?? 0),
+      (acc, it) => acc + it.quantity * cleanStockRate(it.purchaseAvgRate ?? it.purchaseRate ?? it.manualRate ?? 0),
       0
     );
   }, [stock]);
@@ -361,7 +397,7 @@ export const StockPanel: React.FC<StockPanelProps> = ({
 
   const filteredValuation = useMemo(() => {
     return filteredStock.reduce(
-      (acc, it) => acc + it.quantity * (it.purchaseAvgRate ?? it.purchaseRate ?? 0),
+      (acc, it) => acc + it.quantity * cleanStockRate(it.purchaseAvgRate ?? it.purchaseRate ?? it.manualRate ?? 0),
       0
     );
   }, [filteredStock]);
@@ -399,7 +435,7 @@ export const StockPanel: React.FC<StockPanelProps> = ({
               const pcsCount = stock.filter((it) => !isKgItem(it)).reduce((s, it) => s + cleanStockQty(it.quantity), 0);
               const kgCount = cleanStockQty(stock.filter((it) => isKgItem(it)).reduce((s, it) => s + cleanStockQty(it.quantity), 0));
               const totalVal = stock.reduce(
-                (s, it) => s + it.quantity * (it.purchaseAvgRate ?? it.purchaseRate ?? 0),
+                (s, it) => s + it.quantity * cleanStockRate(it.purchaseAvgRate ?? it.purchaseRate ?? it.manualRate ?? 0),
                 0
               );
               return `*${companyInfo.name} - স্টক রিপোর্ট*\n📅 তারিখ: ${new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().split('T')[0]}\n────────────────────────\n📦 মোট পণ্য: ${stock.length} টি\n🔢 মোট পিস: ${formatSheetNumber(pcsCount, lang)} ${t.pcsUnit}\n⚖️ মোট কেজি: ${formatSheetDecimal(kgCount, lang)} ${t.kgUnit}\n💰 মোট মজুদ মূল্য: ৳${totalVal.toLocaleString()}\n────────────────────────\n_RSR Enterprise_`;
@@ -726,9 +762,9 @@ export const StockPanel: React.FC<StockPanelProps> = ({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredStock.map((it, idx) => {
                 const isLow = it.quantity <= it.minAlertQty;
-                const effectiveAvgRate = cleanStockRate(it.manualRate ?? it.purchaseAvgRate ?? it.purchaseRate ?? 0);
+                const effectiveAvgRate = cleanStockRate(it.purchaseAvgRate ?? it.purchaseRate ?? it.manualRate ?? 0);
                 const rowValuation = it.quantity * effectiveAvgRate;
-                const { stockIn, stockOut } = getItemStats(it.code, it.nameBn, it.nameEn);
+                const { stockIn, stockOut } = getItemStats(it.code, it.nameBn, it.nameEn, it.unit);
 
                 return (
                   <tr
@@ -806,7 +842,7 @@ export const StockPanel: React.FC<StockPanelProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-3 text-right font-mono text-slate-800 dark:text-slate-200">
-                      {formatCurrency(cleanStockRate(it.manualRate ?? it.purchaseAvgRate ?? it.purchaseRate ?? 0), lang)}
+                      {formatCurrency(effectiveAvgRate, lang)}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
                       {formatCurrency(rowValuation, lang)}

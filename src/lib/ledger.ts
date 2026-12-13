@@ -13,6 +13,14 @@ export const resolveInvoiceType = (inv?: Partial<Invoice> | null): InvoiceType =
   return 'general';
 };
 
+export const isPaymentVoucher = (inv: Invoice): boolean =>
+  !!inv &&
+  (inv.voucherKind === 'payment_received' ||
+    inv.voucherKind === 'payment_given' ||
+    (Number(inv.netInvoiceAmount) === 0 &&
+      Number(inv.paidAmount) > 0 &&
+      (inv.items || []).every((it) => it.code === 'PAY-IN' || it.code === 'PAY-OUT' || !it.total)));
+
 /**
  * Party ledger engine.
  *

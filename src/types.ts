@@ -97,6 +97,7 @@ export interface StockItem {
   purchaseAvgRate?: number; // optional legacy
   manualRate?: number; // ইউজার কর্তৃক ম্যানুয়ালি নির্ধারিত ক্রয় দর
   rateUpdatedAt?: number; // ম্যানুয়াল দর আপডেটের সময় (ms timestamp)
+  manualBaseQty?: number; // ম্যানুয়াল দর সেট করার সময়কার মূল মজুদ পরিমাণ
   saleRate?: number; // optional legacy
   minAlertQty: number;
   lastUpdated: string;
