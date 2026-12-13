@@ -1,4 +1,17 @@
-import { Invoice, Party } from '../types';
+import { Invoice, InvoiceType, Party } from '../types';
+
+export const resolveInvoiceType = (inv?: Partial<Invoice> | null): InvoiceType => {
+  if (!inv) return 'general';
+  const raw = typeof inv.type === 'string' ? inv.type.trim().toLowerCase() : '';
+  if (raw === 'processing' || raw === 'dokan' || raw === 'commercial') {
+    return raw;
+  }
+  const no = (inv.invoiceNo || '').trim().toUpperCase();
+  if (no.startsWith('VVT-PROC')) return 'processing';
+  if (no.startsWith('RSR-DOK')) return 'dokan';
+  if (no.startsWith('RSR-COM')) return 'commercial';
+  return 'general';
+};
 
 /**
  * Party ledger engine.

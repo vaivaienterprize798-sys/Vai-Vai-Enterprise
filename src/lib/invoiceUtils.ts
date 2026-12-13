@@ -1,5 +1,6 @@
 import { Invoice, InvoiceType, InvoiceMode, Language } from '../types';
 import { storageService } from './storage';
+export { resolveInvoiceType } from './ledger';
 
 /**
  * Returns the standardized prefix for an invoice based on its type and transaction mode.

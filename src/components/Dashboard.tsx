@@ -43,6 +43,7 @@ import {
   formatSheetDecimal,
 } from '../lib/translations';
 import { storageService, cleanStockQty } from '../lib/storage';
+import { isPaymentVoucher, resolveInvoiceType } from '../lib/invoiceUtils';
 import { computeStaffPayroll } from '../lib/payrollCalc';
 import { computeChinaOfficeSummary } from '../lib/rollover';
 import { CompanyLogo } from './CompanyLogo';
@@ -136,6 +137,21 @@ export const Dashboard: React.FC<DashboardProps> = ({
       return true;
     });
   }, [invoices, dateFilter, selectedCategory, todayStr]);
+
+  const recentProductInvoices = useMemo(() => {
+    return filteredInvoices
+      .filter((inv) => !isPaymentVoucher(inv))
+      .slice()
+      .sort((a, b) => {
+        const da = a.date || '';
+        const db = b.date || '';
+        if (db !== da) return db.localeCompare(da);
+        const ca = a.createdAt || '';
+        const cb = b.createdAt || '';
+        if (cb !== ca) return cb.localeCompare(ca);
+        return (b.invoiceNo || '').localeCompare(a.invoiceNo || '');
+      });
+  }, [filteredInvoices]);
 
   // Aggregated Metrics
   const totalPurchase = useMemo(() => {
@@ -848,61 +864,62 @@ export const Dashboard: React.FC<DashboardProps> = ({
         <div className="lg:col-span-2 bg-white dark:bg-slate-900 p-5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-3">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <FileText className="w-4 h-4 text-emerald-600" />
-                {t.recentInvoices} ({formatNumber(filteredInvoices.length, lang)})
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                {lang === 'bn'
-                  ? 'জেনারেল, প্রসেসিং (৫জি), দোকান ও কমার্শিয়াল ইনভয়েস হিস্টোরি'
-                  : '4-type invoice history with one-click print & WhatsApp share'}
-              </p>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <FileText className="w-4 h-4 text-emerald-600" />
+                  {t.recentInvoices} ({formatNumber(recentProductInvoices.length, lang)})
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {lang === 'bn'
+                    ? 'জেনারেল, প্রসেসিং (৫জি), দোকান ও কমার্শিয়াল ইনভয়েস হিস্টোরি'
+                    : '4-type invoice history with one-click print & WhatsApp share'}
+                </p>
+              </div>
+              <button
+                onClick={() => onSelectTab('invoices')}
+                className="text-xs font-semibold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 cursor-pointer"
+              >
+                {lang === 'bn' ? 'সব ইনভয়েস দেখুন' : 'View All Invoices'}
+              </button>
             </div>
-            <button
-              onClick={() => onSelectTab('invoices')}
-              className="text-xs font-semibold text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 cursor-pointer"
-            >
-              {lang === 'bn' ? 'সব ইনভয়েস দেখুন' : 'View All Invoices'}
-            </button>
-          </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 uppercase text-[10px] font-semibold border-y border-slate-200 dark:border-slate-800">
-                <tr>
-                  <th className="py-2.5 px-3">{t.invoiceNo}</th>
-                  <th className="py-2.5 px-3">{t.invoiceType}</th>
-                  <th className="py-2.5 px-3">{t.partyName}</th>
-                  <th className="py-2.5 px-3 text-right">{lang === 'bn' ? 'নেট বিল' : 'Net Amount'}</th>
-                  <th className="py-2.5 px-3 text-right">{t.action}</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {filteredInvoices.slice(0, 5).map((inv) => {
-                  const isProcessing = inv.type === 'processing';
-                  return (
-                    <tr
-                      key={inv.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
-                    >
-                      <td className="py-3 px-3 font-mono font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {inv.invoiceNo}
-                      </td>
-                      <td className="py-3 px-3 whitespace-nowrap">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            isProcessing
-                              ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
-                              : inv.type === 'commercial'
-                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
-                              : inv.type === 'dokan'
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
-                          }`}
-                        >
-                          {isProcessing ? 'Vai Vai 5G' : inv.type.toUpperCase()}
-                        </span>
-                      </td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 uppercase text-[10px] font-semibold border-y border-slate-200 dark:border-slate-800">
+                  <tr>
+                    <th className="py-2.5 px-3">{t.invoiceNo}</th>
+                    <th className="py-2.5 px-3">{t.invoiceType}</th>
+                    <th className="py-2.5 px-3">{t.partyName}</th>
+                    <th className="py-2.5 px-3 text-right">{lang === 'bn' ? 'নেট বিল' : 'Net Amount'}</th>
+                    <th className="py-2.5 px-3 text-right">{t.action}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {recentProductInvoices.slice(0, 5).map((inv) => {
+                    const rType = resolveInvoiceType(inv);
+                    const isProcessing = rType === 'processing';
+                    return (
+                      <tr
+                        key={inv.id}
+                        className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                      >
+                        <td className="py-3 px-3 font-mono font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                          {inv.invoiceNo}
+                        </td>
+                        <td className="py-3 px-3 whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              isProcessing
+                                ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                                : rType === 'commercial'
+                                ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                                : rType === 'dokan'
+                                ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                            }`}
+                          >
+                            {isProcessing ? 'Vai Vai 5G' : rType.toUpperCase()}
+                          </span>
+                        </td>
                       <td className="py-3 px-3">
                         <div className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[180px]">
                           {inv.partyName}

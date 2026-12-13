@@ -13,7 +13,7 @@ import { executePrint, exportElementToPdf } from '../lib/printUtils';
 import { CompanyLogo } from './CompanyLogo';
 import { WhatsAppShareDropdown } from './WhatsAppShareDropdown';
 import { PaymentVoucherView, amountInWords } from './PaymentVoucherView';
-import { isPaymentVoucher } from '../lib/invoiceUtils';
+import { isPaymentVoucher, resolveInvoiceType } from '../lib/invoiceUtils';
 
 interface InvoicePrintViewProps {
   invoice: Invoice;
@@ -34,7 +34,8 @@ const ProductInvoicePrintView: React.FC<InvoicePrintViewProps> = ({
 }) => {
   const t = translations[lang];
   const company = storageService.getCompanyInfo();
-  const isProcessing = invoice.type === 'processing';
+  const resolvedType = resolveInvoiceType(invoice);
+  const isProcessing = resolvedType === 'processing';
   const headerCompanyName = isProcessing ? company.processingName : company.name;
 
   const [isPrinting, setIsPrinting] = useState(false);
@@ -149,7 +150,7 @@ _আরএসআর ভাই ভাই এন্টারপ্রাইজ_`;
         {/* Invoice Type & Meta */}
         <div className="flex items-center justify-between border-b border-slate-300 pb-2 mb-3 text-xs">
           <div className="font-black text-slate-900 uppercase tracking-wide">
-            {invoice.type.toUpperCase()}{' '}
+            {resolvedType.toUpperCase()}{' '}
             {invoice.mode === 'purchase'
               ? lang === 'bn'
                 ? 'ক্রয় চালান (PURCHASE)'
@@ -318,7 +319,7 @@ _আরএসআর ভাই ভাই এন্টারপ্রাইজ_`;
               <span>{lang === 'bn' ? 'নেট ইনভয়েস বিল:' : 'Net Invoice Amount:'}</span>
               <span className="font-mono">{formatCurrency(invoice.netInvoiceAmount, lang)}</span>
             </div>
-            {invoice.previousBalance !== 0 && invoice.type !== 'processing' && (
+            {invoice.previousBalance !== 0 && !isProcessing && (
               <>
                 <div className="flex justify-between py-1 text-slate-600 text-xs font-semibold">
                   <span>{invoice.previousBalance > 0 ? t.previousDue : t.previousAdvance}:</span>

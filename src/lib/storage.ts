@@ -24,7 +24,7 @@ import {
   ThirdParty,
   ChinaDirectPayment,
 } from '../types';
-import { withComputedBalance, withComputedBalances } from './ledger';
+import { withComputedBalance, withComputedBalances, resolveInvoiceType } from './ledger';
 import { cloudDbService, auth, db, handleFirestoreError, OperationType, ensureCloudAccess, withTimeout, queuePendingWrites, flushPendingWrites, clearPendingIncrement, clearPendingWrite } from './firebase';
 import { collection, getDocs, getDoc, writeBatch, doc } from 'firebase/firestore';
 import { filterForDevice, stampForCloud, setDeviceRole } from './deviceRole';
@@ -225,14 +225,19 @@ export const storageService = {
   // Invoices
   getInvoices: (): Invoice[] => {
     const list = loadFromStorage<Invoice[]>(STORAGE_KEYS.INVOICES, INITIAL_INVOICES);
-    const valid = Array.isArray(list) ? list.filter(Boolean) : INITIAL_INVOICES;
+    const valid = (Array.isArray(list) ? list.filter(Boolean) : INITIAL_INVOICES).map((inv) => {
+      const resolved = resolveInvoiceType(inv);
+      return inv.type === resolved ? inv : { ...inv, type: resolved };
+    });
     // Records older than a party-data reset can never come back (from offline cache or cloud)
     const resetAt = storageService.getPartyResetAt();
     if (!resetAt) return valid;
     return valid.filter((inv) => !isPartyInvoice(inv) || (inv.createdAt || '') > resetAt);
   },
 
-  saveInvoice: (invoice: Invoice): void => {
+  saveInvoice: (rawInvoice: Invoice): void => {
+    const resolvedType = resolveInvoiceType(rawInvoice);
+    const invoice = rawInvoice.type === resolvedType ? rawInvoice : { ...rawInvoice, type: resolvedType };
     const invoices = storageService.getInvoices();
     const index = invoices.findIndex((i) => i.id === invoice.id);
     let updated: Invoice[];

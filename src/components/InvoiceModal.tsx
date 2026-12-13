@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Plus,
@@ -27,7 +27,7 @@ import {
   formatSheetNumber,
 } from '../lib/translations';
 import { storageService } from '../lib/storage';
-import { generateNextInvoiceNo, isInvoiceNoTaken } from '../lib/invoiceUtils';
+import { generateNextInvoiceNo, isInvoiceNoTaken, resolveInvoiceType } from '../lib/invoiceUtils';
 import { CompanyLogo } from './CompanyLogo';
 import { addAddressToShareText } from '../lib/printUtils';
 
@@ -75,10 +75,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [courierDeduction, setCourierDeduction] = useState<number>(0);
   const [notes, setNotes] = useState<string>('');
 
+  const hydratedOpenRef = useRef(false);
+
   // Initializer / Reset
   useEffect(() => {
+    if (!isOpen) {
+      hydratedOpenRef.current = false;
+      return;
+    }
     if (existingInvoice) {
-      setInvoiceType(existingInvoice.type);
+      const resolved = resolveInvoiceType(existingInvoice);
+      hydratedOpenRef.current = false;
+      setInvoiceType(resolved);
       setMode(existingInvoice.mode);
       setInvoiceNo(existingInvoice.invoiceNo);
       setDate(existingInvoice.date);
@@ -92,6 +100,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       setNotes(existingInvoice.notes || '');
     } else {
       // Fresh invoice: start as General Purchase with the next serial of that series
+      hydratedOpenRef.current = true;
       setInvoiceType('general');
       setMode('purchase');
       setInvoiceNo(generateNextInvoiceNo('general', 'purchase'));
@@ -121,6 +130,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   // When invoice type or mode changes: regenerate number in that type's own series and fix default names
   useEffect(() => {
     if (!isOpen) return;
+    if (existingInvoice && !hydratedOpenRef.current) {
+      const expectedType = resolveInvoiceType(existingInvoice);
+      if (invoiceType !== expectedType || mode !== existingInvoice.mode) {
+        return;
+      }
+      hydratedOpenRef.current = true;
+    }
     const PROC_NAME = 'প্রসেসিং সেকশন চালান (Vai Vai Trades 5G)';
     if (invoiceType === 'processing') {
       if (!partyName) setPartyName(PROC_NAME);
@@ -130,7 +146,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       setPartyName('');
     }
     // Keep the original number when editing in the same type/mode
-    if (existingInvoice && existingInvoice.type === invoiceType && existingInvoice.mode === mode) {
+    if (existingInvoice && resolveInvoiceType(existingInvoice) === invoiceType && existingInvoice.mode === mode) {
       setInvoiceNo(existingInvoice.invoiceNo);
       return;
     }
