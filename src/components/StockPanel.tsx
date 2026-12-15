@@ -240,7 +240,8 @@ export const StockPanel: React.FC<StockPanelProps> = ({
     setFormOpeningQty(cleanStockQty(item.openingQty || 0));
     setFormQuantity(cleanStockQty(item.quantity));
     setFormUnit(item.unit);
-    setFormPurchaseRate(cleanStockRate(item.purchaseAvgRate ?? item.purchaseRate ?? item.manualRate ?? 0));
+    const currentRate = cleanStockRate(item.purchaseAvgRate ?? item.purchaseRate ?? item.manualRate ?? 0);
+    setFormPurchaseRate(currentRate > 0 ? currentRate : '');
     setFormMinAlert(cleanStockQty(item.minAlertQty));
     setIsModalOpen(true);
   };

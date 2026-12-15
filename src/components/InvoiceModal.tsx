@@ -215,12 +215,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     setItems(updated);
   };
 
-  // Quick preset item selector: Sets name, code, category, unit; Qty is blank; Rate is auto-filled with stock avg rate only for processing challan
+  // Quick preset item selector: Sets name, code, category, unit; Qty is blank; Rate auto-fills with stock avg rate on sales invoices
   const handleApplyPresetStockItem = (index: number, stockId: string) => {
     const st = stock.find((s) => s.id === stockId);
     if (!st) return;
     const avgRate =
-      invoiceType === 'processing'
+      mode === 'sales'
         ? cleanStockRate(st.purchaseAvgRate ?? st.purchaseRate ?? st.manualRate ?? 0)
         : 0;
     const updated = [...items];
@@ -230,7 +230,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       code: st.code,
       category: st.category,
       unit: st.unit,
-      quantity: 0, // blank per requirement: "invoice e product select korle qty & rate er ghor faka thakbe"
+      quantity: 0, // blank per requirement: "invoice e product select korle qty er ghor faka thakbe"
       unitPrice: avgRate,
       total: 0,
     };
@@ -491,26 +491,7 @@ Thank you for doing business with us!`;
                   <button
                     key={typeOpt.id}
                     type="button"
-                    onClick={() => {
-                      setInvoiceType(typeOpt.id);
-                      if (typeOpt.id === 'processing' && !existingInvoice) {
-                        setItems((prev) =>
-                          prev.map((row) => {
-                            if (row.unitPrice > 0) return row;
-                            const matched = getStockForItem(row);
-                            if (!matched) return row;
-                            const avgRate = cleanStockRate(matched.purchaseAvgRate ?? matched.purchaseRate ?? matched.manualRate ?? 0);
-                            if (avgRate <= 0) return row;
-                            const basis = row.rateBasis || (row.unit === 'gm' ? 'per_kg' : 'per_unit');
-                            const total =
-                              row.unit === 'gm' && basis === 'per_kg'
-                                ? Math.round(((row.quantity || 0) / 1000) * avgRate)
-                                : Math.round((row.quantity || 0) * avgRate);
-                            return { ...row, unitPrice: avgRate, total };
-                          })
-                        );
-                      }
-                    }}
+                    onClick={() => setInvoiceType(typeOpt.id)}
                     className={`py-2 px-2 text-xs font-semibold rounded-lg text-center transition-all cursor-pointer ${
                       invoiceType === typeOpt.id
                         ? typeOpt.id === 'processing'
@@ -545,7 +526,26 @@ Thank you for doing business with us!`;
                 </button>
                 <button
                   type="button"
-                  onClick={() => setMode('sales')}
+                  onClick={() => {
+                    setMode('sales');
+                    if (!existingInvoice) {
+                      setItems((prev) =>
+                        prev.map((row) => {
+                          if (row.unitPrice > 0) return row;
+                          const matched = getStockForItem(row);
+                          if (!matched) return row;
+                          const avgRate = cleanStockRate(matched.purchaseAvgRate ?? matched.purchaseRate ?? matched.manualRate ?? 0);
+                          if (avgRate <= 0) return row;
+                          const basis = row.rateBasis || (row.unit === 'gm' ? 'per_kg' : 'per_unit');
+                          const total =
+                            row.unit === 'gm' && basis === 'per_kg'
+                              ? Math.round(((row.quantity || 0) / 1000) * avgRate)
+                              : Math.round((row.quantity || 0) * avgRate);
+                          return { ...row, unitPrice: avgRate, total };
+                        })
+                      );
+                    }
+                  }}
                   className={`py-2 px-3 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
                     mode === 'sales'
                       ? 'bg-blue-700 text-white shadow-xs'
@@ -748,6 +748,29 @@ Thank you for doing business with us!`;
                             data-cell={`${idx}-0`}
                             value={it.name}
                             onChange={(e) => updateItem(idx, 'name', e.target.value)}
+                            onBlur={() => {
+                              if (mode === 'sales' && it.unitPrice === 0 && it.name.trim()) {
+                                const matched = getStockForItem(it);
+                                if (matched) {
+                                  const avgRate = cleanStockRate(matched.purchaseAvgRate ?? matched.purchaseRate ?? matched.manualRate ?? 0);
+                                  if (avgRate > 0) {
+                                    const updated = [...items];
+                                    const basis = it.rateBasis || (it.unit === 'gm' ? 'per_kg' : 'per_unit');
+                                    const total =
+                                      it.unit === 'gm' && basis === 'per_kg'
+                                        ? Math.round(((it.quantity || 0) / 1000) * avgRate)
+                                        : Math.round((it.quantity || 0) * avgRate);
+                                    updated[idx] = {
+                                      ...it,
+                                      code: it.code || matched.code,
+                                      unitPrice: avgRate,
+                                      total,
+                                    };
+                                    setItems(updated);
+                                  }
+                                }
+                              }
+                            }}
                             onKeyDown={(e) => handleCellKeyDown(e, idx, 0)}
                             placeholder="মালের নাম..."
                             className="w-full py-1 px-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium focus:ring-1 focus:ring-emerald-500 focus:outline-hidden"

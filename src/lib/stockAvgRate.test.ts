@@ -88,7 +88,7 @@ describe('stock weighted average rate & quantity calculations', () => {
     expect(checked).toBeGreaterThan(10);
   });
 
-  it('computes all-time weighted average across multiple purchases and ignores sales & empty stock', () => {
+  it('computes weighted average across purchases, clears rate on sales, and recalculates on subsequent purchases', () => {
     const item = makeStockItem({ code: 'AND-901', quantity: 0, purchaseRate: 0, purchaseAvgRate: 0 });
     storageService.saveStockItem(item);
 
@@ -124,26 +124,27 @@ describe('stock weighted average rate & quantity calculations', () => {
     expect(updated.quantity).toBe(30);
     expect(updated.purchaseAvgRate).toBe(300);
 
-    // Sale of ALL 30 pcs @ 500 -> quantity hits 0, avg rate MUST stay 300
+    // General Sale of 30 pcs @ 300 -> quantity hits 0, stock rate & avg rate clear to 0
     storageService.saveInvoice(
       makeInvoice({
         id: 's-1',
         invoiceNo: 'RSR-SAL-101',
         mode: 'sales',
-        items: [{ id: 'l3', code: 'AND-901', name: 'Test Board', unit: 'pcs', quantity: 30, unitPrice: 500, total: 15000 }],
-        subtotal: 15000,
-        netInvoiceAmount: 15000,
-        totalAmount: 15000,
+        items: [{ id: 'l3', code: 'AND-901', name: 'Test Board', unit: 'pcs', quantity: 30, unitPrice: 300, total: 9000 }],
+        subtotal: 9000,
+        netInvoiceAmount: 9000,
+        totalAmount: 9000,
         createdAt: '2026-12-03T09:00:00.000Z',
       })
     );
 
     updated = storageService.getStock().find((s) => s.id === item.id)!;
     expect(updated.quantity).toBe(0);
-    expect(updated.purchaseAvgRate).toBe(300);
+    expect(updated.purchaseAvgRate).toBe(0);
+    expect(updated.purchaseRate).toBe(0);
     expect(updated.manualRate).toBeUndefined();
 
-    // Purchase 3: 10 pcs @ 400 -> All-time weighted avg = (2000 + 7000 + 4000) / (10 + 20 + 10) = 13000 / 40 = 325
+    // Purchase 3: 10 pcs @ 400 -> new post-sale rate becomes 400
     storageService.saveInvoice(
       makeInvoice({
         id: 'p-3',
@@ -159,7 +160,8 @@ describe('stock weighted average rate & quantity calculations', () => {
 
     updated = storageService.getStock().find((s) => s.id === item.id)!;
     expect(updated.quantity).toBe(10);
-    expect(updated.purchaseAvgRate).toBe(325);
+    expect(updated.purchaseAvgRate).toBe(400);
+    expect(updated.purchaseRate).toBe(400);
   });
 
   it('converts gram (gm) lines into kg accurately for both per_kg and per_gm rateBasis and ignores payment vouchers', () => {
@@ -227,7 +229,31 @@ describe('stock weighted average rate & quantity calculations', () => {
       })
     );
 
-    // Sale 250 gm (= 0.25 kg) -> remaining = 1.75 kg, rate stays 2750
+    let updated = storageService.getStock().find((s) => s.id === kgItem.id)!;
+    expect(cleanStockQty(updated.quantity)).toBe(2);
+    expect(updated.purchaseAvgRate).toBe(2750);
+
+    // Payment voucher (even if an item name/code happened to match) should NOT alter stock qty or rate
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'pay-v1',
+        invoiceNo: 'PAY-IN-999',
+        mode: 'sales',
+        voucherKind: 'payment_received',
+        items: [{ id: 'pv1', code: 'KG-901', name: 'KG Scrap', unit: 'pcs', quantity: 1, unitPrice: 5000, total: 5000 }],
+        subtotal: 0,
+        netInvoiceAmount: 0,
+        totalAmount: 0,
+        paidAmount: 5000,
+        createdAt: '2026-12-06T12:00:00.000Z',
+      })
+    );
+
+    updated = storageService.getStock().find((s) => s.id === kgItem.id)!;
+    expect(cleanStockQty(updated.quantity)).toBe(2);
+    expect(updated.purchaseAvgRate).toBe(2750);
+
+    // Sale 250 gm (= 0.25 kg) -> remaining = 1.75 kg, rate clears to 0
     storageService.saveInvoice(
       makeInvoice({
         id: 'kg-s1',
@@ -241,39 +267,24 @@ describe('stock weighted average rate & quantity calculations', () => {
             unit: 'gm',
             rateBasis: 'per_kg',
             quantity: 250,
-            unitPrice: 3200,
-            total: 800,
+            unitPrice: 2750,
+            total: 688,
           },
         ],
-        subtotal: 800,
-        netInvoiceAmount: 800,
-        totalAmount: 800,
+        subtotal: 688,
+        netInvoiceAmount: 688,
+        totalAmount: 688,
         createdAt: '2026-12-07T10:00:00.000Z',
       })
     );
 
-    // Payment voucher (even if an item name/code happened to match) should NOT alter stock
-    storageService.saveInvoice(
-      makeInvoice({
-        id: 'pay-v1',
-        invoiceNo: 'PAY-IN-999',
-        mode: 'sales',
-        voucherKind: 'payment_received',
-        items: [{ id: 'pv1', code: 'KG-901', name: 'KG Scrap', unit: 'pcs', quantity: 1, unitPrice: 5000, total: 5000 }],
-        subtotal: 0,
-        netInvoiceAmount: 0,
-        totalAmount: 0,
-        paidAmount: 5000,
-        createdAt: '2026-12-08T10:00:00.000Z',
-      })
-    );
-
-    const updated = storageService.getStock().find((s) => s.id === kgItem.id)!;
+    updated = storageService.getStock().find((s) => s.id === kgItem.id)!;
     expect(cleanStockQty(updated.quantity)).toBe(1.75);
-    expect(updated.purchaseAvgRate).toBe(2750);
+    expect(updated.purchaseAvgRate).toBe(0);
+    expect(updated.purchaseRate).toBe(0);
   });
 
-  it('keeps manual baseline rate stable across sales and weights new purchases accurately', () => {
+  it('weights manual baseline rate with new purchases and clears rate when sold', () => {
     const t0 = new Date('2026-12-01T12:00:00.000Z').getTime();
     const item = makeStockItem({
       id: 'stk-manual-1',
@@ -286,24 +297,6 @@ describe('stock weighted average rate & quantity calculations', () => {
       manualBaseQty: 100,
     });
     storageService.saveStockItem(item);
-
-    // Sale AFTER manual edit: 40 pcs -> qty = 60, rate stays 350
-    storageService.saveInvoice(
-      makeInvoice({
-        id: 'm-s1',
-        invoiceNo: 'RSR-SAL-301',
-        mode: 'sales',
-        items: [{ id: 'ml1', code: 'COD-901', name: 'Test Board', unit: 'pcs', quantity: 40, unitPrice: 500, total: 20000 }],
-        subtotal: 20000,
-        netInvoiceAmount: 20000,
-        totalAmount: 20000,
-        createdAt: '2026-12-02T12:00:00.000Z',
-      })
-    );
-
-    let updated = storageService.getStock().find((s) => s.id === item.id)!;
-    expect(updated.quantity).toBe(60);
-    expect(updated.purchaseAvgRate).toBe(350);
 
     // Purchase AFTER manual edit: 100 pcs @ 450 -> baseline (100 * 350) + new (100 * 450) / (100 + 100) = 400
     storageService.saveInvoice(
@@ -319,28 +312,30 @@ describe('stock weighted average rate & quantity calculations', () => {
       })
     );
 
-    updated = storageService.getStock().find((s) => s.id === item.id)!;
-    expect(updated.quantity).toBe(160);
+    let updated = storageService.getStock().find((s) => s.id === item.id)!;
+    expect(updated.quantity).toBe(200);
     expect(updated.purchaseAvgRate).toBe(400);
+    expect(computeEffectiveStockRate(updated)).toBe(400);
 
-    // Another sale of 50 pcs -> rate MUST remain 400
+    // Sale of 50 pcs -> qty = 150, rate & avg rate clear to 0 until next purchase
     storageService.saveInvoice(
       makeInvoice({
         id: 'm-s2',
         invoiceNo: 'RSR-SAL-302',
         mode: 'sales',
-        items: [{ id: 'ml3', code: 'COD-901', name: 'Test Board', unit: 'pcs', quantity: 50, unitPrice: 520, total: 26000 }],
-        subtotal: 26000,
-        netInvoiceAmount: 26000,
-        totalAmount: 26000,
+        items: [{ id: 'ml3', code: 'COD-901', name: 'Test Board', unit: 'pcs', quantity: 50, unitPrice: 400, total: 20000 }],
+        subtotal: 20000,
+        netInvoiceAmount: 20000,
+        totalAmount: 20000,
         createdAt: '2026-12-04T12:00:00.000Z',
       })
     );
 
     updated = storageService.getStock().find((s) => s.id === item.id)!;
-    expect(updated.quantity).toBe(110);
-    expect(updated.purchaseAvgRate).toBe(400);
-    expect(computeEffectiveStockRate(updated)).toBe(400);
+    expect(updated.quantity).toBe(150);
+    expect(updated.purchaseAvgRate).toBe(0);
+    expect(updated.purchaseRate).toBe(0);
+    expect(computeEffectiveStockRate(updated)).toBe(0);
   });
 
   it('reconcileStockAvgRates fixes drifted rates without fabricating manualRate', () => {

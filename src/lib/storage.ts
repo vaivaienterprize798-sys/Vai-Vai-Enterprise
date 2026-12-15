@@ -520,12 +520,12 @@ export const storageService = {
     }
     if (deltas.size === 0) return;
     const sign = (isPurchase ? 1 : -1) * direction;
-    const isProcessingChallan = resolveInvoiceType(invoice) === 'processing' && invoice.mode === 'sales';
+    const isSalesInvoice = invoice.mode === 'sales';
     const invCreatedMs = invoice.createdAt ? new Date(invoice.createdAt).getTime() : 0;
-    const procTs = invCreatedMs > 0 ? invCreatedMs : Date.now();
+    const saleTs = invCreatedMs > 0 ? invCreatedMs : Date.now();
     const lastUpdated = invoice.date || today;
     const changes: { item: StockItem; delta: number; cloudClearFields?: Record<string, any> }[] = [];
-    const allInvoices = isProcessingChallan && direction === -1 ? storageService.getInvoices() : null;
+    const allInvoices = isSalesInvoice && direction === -1 ? storageService.getInvoices() : null;
 
     const updatedStock = stock.map((stockItem) => {
       const qty = deltas.get(stockItem.id);
@@ -535,9 +535,9 @@ export const storageService = {
       const nextQty = cleanStockQty(oldQty + delta);
       const oldAvg = cleanStockRate(stockItem.purchaseAvgRate ?? stockItem.purchaseRate ?? stockItem.manualRate ?? 0);
 
-      if (isProcessingChallan) {
+      if (isSalesInvoice) {
         if (direction === 1) {
-          const nextResetAt = Math.max(Number(stockItem.rateResetAt || 0), procTs);
+          const nextResetAt = Math.max(Number(stockItem.rateResetAt || 0), saleTs);
           const candidate: StockItem = {
             ...stockItem,
             quantity: nextQty,
@@ -561,20 +561,20 @@ export const storageService = {
           });
           return next;
         } else {
-          // Reversing/editing a processing challan: restore previous processing cutoff (if any) and recompute
+          // Reversing/editing a sales invoice: restore previous sales cutoff (if any) and recompute
           let nextResetAt = stockItem.rateResetAt;
-          if (nextResetAt && Math.abs(Number(nextResetAt) - procTs) <= 2000) {
-            let prevProc = 0;
+          if (nextResetAt && Math.abs(Number(nextResetAt) - saleTs) <= 2000) {
+            let prevSaleTs = 0;
             for (const other of allInvoices || []) {
               if (!other || other.id === invoice.id || isPaymentVoucher(other)) continue;
-              if (resolveInvoiceType(other) !== 'processing' || other.mode !== 'sales') continue;
+              if (other.mode !== 'sales') continue;
               const otherTs = other.createdAt ? new Date(other.createdAt).getTime() : 0;
-              if (otherTs <= 0 || otherTs > procTs) continue;
+              if (otherTs <= 0 || otherTs > saleTs) continue;
               if (Array.isArray(other.items) && other.items.some((x) => matchInvoiceLineToStock(stockItem, x))) {
-                if (otherTs > prevProc) prevProc = otherTs;
+                if (otherTs > prevSaleTs) prevSaleTs = otherTs;
               }
             }
-            nextResetAt = prevProc > 0 ? prevProc : undefined;
+            nextResetAt = prevSaleTs > 0 ? prevSaleTs : undefined;
           }
           const candidate: StockItem = {
             ...stockItem,
@@ -598,7 +598,7 @@ export const storageService = {
         }
       }
 
-      // Standard sales never change purchaseAvgRate; only purchase movements recompute from history
+      // Purchase invoice: recompute weighted average from purchase history (respecting any prior sales rateResetAt)
       let newAvg = oldAvg;
       if (isPurchase) {
         const historyAvg = computeEffectiveStockRate({ ...stockItem, quantity: nextQty });
