@@ -262,6 +262,7 @@ export const StockPanel: React.FC<StockPanelProps> = ({
     const rateChanged = editingItem
       ? Math.abs(cleanedRate - prevRate) > 0.005
       : cleanedQty > 0 && cleanedRate > 0;
+    const clearedToZero = editingItem && rateChanged && cleanedRate <= 0;
 
     const newItem: StockItem = {
       id: editingItem ? editingItem.id : `stk-${now}`,
@@ -274,27 +275,34 @@ export const StockPanel: React.FC<StockPanelProps> = ({
       unit: formUnit,
       purchaseRate: editingItem && !rateChanged ? prevRate : cleanedRate,
       purchaseAvgRate: editingItem && !rateChanged ? prevRate : cleanedRate,
-      manualRate: editingItem
+      manualRate: clearedToZero
+        ? undefined
+        : editingItem
         ? rateChanged
           ? cleanedRate
           : editingItem.manualRate
         : rateChanged
         ? cleanedRate
         : undefined,
-      rateUpdatedAt: editingItem
+      rateUpdatedAt: clearedToZero
+        ? undefined
+        : editingItem
         ? rateChanged
           ? now
           : editingItem.rateUpdatedAt
         : rateChanged
         ? now
         : undefined,
-      manualBaseQty: editingItem
+      manualBaseQty: clearedToZero
+        ? undefined
+        : editingItem
         ? rateChanged
           ? cleanedQty
           : editingItem.manualBaseQty
         : rateChanged
         ? cleanedQty
         : undefined,
+      rateResetAt: clearedToZero ? now : editingItem ? editingItem.rateResetAt : undefined,
       saleRate: 0,
       minAlertQty: Number(formMinAlert) || 10,
       sortOrder: editingItem ? editingItem.sortOrder : undefined,
@@ -842,7 +850,7 @@ export const StockPanel: React.FC<StockPanelProps> = ({
                       )}
                     </td>
                     <td className="py-3 px-3 text-right font-mono text-slate-800 dark:text-slate-200">
-                      {formatCurrency(effectiveAvgRate, lang)}
+                      {effectiveAvgRate > 0 ? formatCurrency(effectiveAvgRate, lang) : ''}
                     </td>
                     <td className="py-3 px-3 text-right font-mono font-bold text-emerald-700 dark:text-emerald-400">
                       {formatCurrency(rowValuation, lang)}
@@ -1182,8 +1190,8 @@ export const StockPanel: React.FC<StockPanelProps> = ({
                     step="any"
                     value={formPurchaseRate}
                     onChange={(e) => setFormPurchaseRate(e.target.value)}
+                    placeholder="0"
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 font-mono font-bold text-xs"
-                    required
                   />
                   <p className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 leading-snug">
                     {lang === 'bn'

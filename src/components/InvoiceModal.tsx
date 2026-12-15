@@ -26,7 +26,7 @@ import {
   formatNumber,
   formatSheetNumber,
 } from '../lib/translations';
-import { storageService } from '../lib/storage';
+import { storageService, cleanStockRate } from '../lib/storage';
 import { generateNextInvoiceNo, isInvoiceNoTaken, resolveInvoiceType } from '../lib/invoiceUtils';
 import { CompanyLogo } from './CompanyLogo';
 import { addAddressToShareText } from '../lib/printUtils';
@@ -215,10 +215,14 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     setItems(updated);
   };
 
-  // Quick preset item selector: Sets name, code, category, unit; Qty and Rate are intentionally left BLANK per requirement!
+  // Quick preset item selector: Sets name, code, category, unit; Qty is blank; Rate is auto-filled with stock avg rate only for processing challan
   const handleApplyPresetStockItem = (index: number, stockId: string) => {
     const st = stock.find((s) => s.id === stockId);
     if (!st) return;
+    const avgRate =
+      invoiceType === 'processing'
+        ? cleanStockRate(st.purchaseAvgRate ?? st.purchaseRate ?? st.manualRate ?? 0)
+        : 0;
     const updated = [...items];
     updated[index] = {
       ...updated[index],
@@ -227,7 +231,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       category: st.category,
       unit: st.unit,
       quantity: 0, // blank per requirement: "invoice e product select korle qty & rate er ghor faka thakbe"
-      unitPrice: 0, // blank per requirement
+      unitPrice: avgRate,
       total: 0,
     };
     setItems(updated);
@@ -487,7 +491,26 @@ Thank you for doing business with us!`;
                   <button
                     key={typeOpt.id}
                     type="button"
-                    onClick={() => setInvoiceType(typeOpt.id)}
+                    onClick={() => {
+                      setInvoiceType(typeOpt.id);
+                      if (typeOpt.id === 'processing' && !existingInvoice) {
+                        setItems((prev) =>
+                          prev.map((row) => {
+                            if (row.unitPrice > 0) return row;
+                            const matched = getStockForItem(row);
+                            if (!matched) return row;
+                            const avgRate = cleanStockRate(matched.purchaseAvgRate ?? matched.purchaseRate ?? matched.manualRate ?? 0);
+                            if (avgRate <= 0) return row;
+                            const basis = row.rateBasis || (row.unit === 'gm' ? 'per_kg' : 'per_unit');
+                            const total =
+                              row.unit === 'gm' && basis === 'per_kg'
+                                ? Math.round(((row.quantity || 0) / 1000) * avgRate)
+                                : Math.round((row.quantity || 0) * avgRate);
+                            return { ...row, unitPrice: avgRate, total };
+                          })
+                        );
+                      }
+                    }}
                     className={`py-2 px-2 text-xs font-semibold rounded-lg text-center transition-all cursor-pointer ${
                       invoiceType === typeOpt.id
                         ? typeOpt.id === 'processing'

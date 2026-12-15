@@ -996,7 +996,7 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                           {formatSheetNumber(it.quantity, lang)} {it.unit}
                         </td>
                         <td className="py-1 px-1.5 border-r border-emerald-100 text-right font-mono font-bold text-slate-700">
-                          {formatCurrency(effectiveRate, lang)}
+                          {effectiveRate > 0 ? formatCurrency(effectiveRate, lang) : ''}
                         </td>
                         <td className="py-1 px-1.5 text-right font-mono font-black text-emerald-900">
                           {formatCurrency(it.quantity * effectiveRate, lang)}

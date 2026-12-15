@@ -377,4 +377,122 @@ describe('stock weighted average rate & quantity calculations', () => {
     expect(repaired.purchaseRate).toBe(120);
     expect(repaired.manualRate).toBeUndefined();
   });
+
+  it('clears avg rate ONLY for products in a processing challan and auto-sets new rate on subsequent purchases', async () => {
+    const shippedItem = makeStockItem({
+      id: 'stk-proc-a',
+      code: 'AND-701',
+      nameBn: 'বোর্ড-এ',
+      nameEn: 'Board A',
+      quantity: 0,
+      purchaseRate: 0,
+      purchaseAvgRate: 0,
+    });
+    const untouchedItem = makeStockItem({
+      id: 'stk-proc-b',
+      code: 'AND-702',
+      nameBn: 'বোর্ড-বি',
+      nameEn: 'Board B',
+      quantity: 0,
+      purchaseRate: 0,
+      purchaseAvgRate: 0,
+    });
+    storageService.saveStockItem(shippedItem);
+    storageService.saveStockItem(untouchedItem);
+
+    // Initial purchases for both items
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'pre-pur-1',
+        invoiceNo: 'RSR-PUR-701',
+        mode: 'purchase',
+        items: [
+          { id: 'pa1', code: 'AND-701', name: 'Board A', unit: 'pcs', quantity: 10, unitPrice: 3000, total: 30000 },
+          { id: 'pb1', code: 'AND-702', name: 'Board B', unit: 'pcs', quantity: 5, unitPrice: 1500, total: 7500 },
+        ],
+        subtotal: 37500,
+        netInvoiceAmount: 37500,
+        totalAmount: 37500,
+        createdAt: '2026-12-10T10:00:00.000Z',
+      })
+    );
+
+    expect(storageService.getStock().find((s) => s.id === 'stk-proc-a')!.purchaseAvgRate).toBe(3000);
+    expect(storageService.getStock().find((s) => s.id === 'stk-proc-b')!.purchaseAvgRate).toBe(1500);
+
+    // Processing challan (China shipment) ONLY for AND-701 using avg rate 3000
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'proc-1',
+        invoiceNo: 'VVT-PROC-701',
+        type: 'processing',
+        mode: 'sales',
+        items: [{ id: 'pr1', code: 'AND-701', name: 'Board A', unit: 'pcs', quantity: 10, unitPrice: 3000, total: 30000 }],
+        subtotal: 30000,
+        netInvoiceAmount: 30000,
+        totalAmount: 30000,
+        createdAt: '2026-12-12T10:00:00.000Z',
+      })
+    );
+
+    // AND-701 rate must be cleared (0 / blank), while AND-702 stays 1500
+    let stockA = storageService.getStock().find((s) => s.id === 'stk-proc-a')!;
+    let stockB = storageService.getStock().find((s) => s.id === 'stk-proc-b')!;
+    expect(stockA.quantity).toBe(0);
+    expect(stockA.purchaseAvgRate).toBe(0);
+    expect(stockA.purchaseRate).toBe(0);
+    expect(stockA.rateResetAt).toBe(new Date('2026-12-12T10:00:00.000Z').getTime());
+    expect(stockB.purchaseAvgRate).toBe(1500);
+    expect(stockB.rateResetAt).toBeUndefined();
+
+    // reconcileStockAvgRates must keep AND-701 cleared at 0 until new purchase arrives
+    storageService.reconcileStockAvgRates(false);
+    stockA = storageService.getStock().find((s) => s.id === 'stk-proc-a')!;
+    expect(stockA.purchaseAvgRate).toBe(0);
+
+    // New purchase invoice arrives at new market rate 2200 -> rate must become 2200 (not mixed with old 3000!)
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'post-pur-1',
+        invoiceNo: 'RSR-PUR-702',
+        mode: 'purchase',
+        items: [{ id: 'pa2', code: 'AND-701', name: 'Board A', unit: 'pcs', quantity: 20, unitPrice: 2200, total: 44000 }],
+        subtotal: 44000,
+        netInvoiceAmount: 44000,
+        totalAmount: 44000,
+        createdAt: '2026-12-13T10:00:00.000Z',
+      })
+    );
+
+    stockA = storageService.getStock().find((s) => s.id === 'stk-proc-a')!;
+    expect(stockA.quantity).toBe(20);
+    expect(stockA.purchaseAvgRate).toBe(2200);
+
+    // Second post-challan purchase at 2400 (10 pcs) -> weighted avg = (20*2200 + 10*2400)/30 = 2266.67
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'post-pur-2',
+        invoiceNo: 'RSR-PUR-703',
+        mode: 'purchase',
+        items: [{ id: 'pa3', code: 'AND-701', name: 'Board A', unit: 'pcs', quantity: 10, unitPrice: 2400, total: 24000 }],
+        subtotal: 24000,
+        netInvoiceAmount: 24000,
+        totalAmount: 24000,
+        createdAt: '2026-12-14T10:00:00.000Z',
+      })
+    );
+
+    stockA = storageService.getStock().find((s) => s.id === 'stk-proc-a')!;
+    expect(stockA.quantity).toBe(30);
+    expect(stockA.purchaseAvgRate).toBe(2266.67);
+
+    // Deleting the processing challan restores pre-challan purchases into the all-time average cleanly
+    await storageService.deleteInvoice('proc-1');
+    stockA = storageService.getStock().find((s) => s.id === 'stk-proc-a')!;
+    expect(stockA.quantity).toBe(40);
+    expect(stockA.rateResetAt).toBeUndefined();
+    // (10*3000 + 20*2200 + 10*2400) / 40 = 98000 / 40 = 2450
+    expect(stockA.purchaseAvgRate).toBe(2450);
+  });
 });
+
