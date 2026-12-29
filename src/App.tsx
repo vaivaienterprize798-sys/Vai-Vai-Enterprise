@@ -269,7 +269,7 @@ export default function App() {
             setParties(storageService.getParties());
             // Avg-rate guard (local only: pushing from every snapshot caused devices to
             // keep overwriting each other's stock docs and burn the cloud write quota)
-            storageService.reconcileStockAvgRates(false);
+            if (isMainDevice()) storageService.reconcileStockAvgRates(false);
             setStock(storageService.getStock());
           }
         })
@@ -281,7 +281,7 @@ export default function App() {
           if (Array.isArray(cloudStock)) {
             storageService.mergeStockWithCloud(cloudStock);
             // Avg-rate guard: local only (see above)
-            storageService.reconcileStockAvgRates(false);
+            if (isMainDevice()) storageService.reconcileStockAvgRates(false);
             setStock(storageService.getStock());
           }
         })
@@ -557,7 +557,7 @@ export default function App() {
       }
       // Permanent avg-rate guard: repair any drifted average purchase rates on startup
       try {
-        storageService.reconcileStockAvgRates();
+        if (isMainDevice()) storageService.reconcileStockAvgRates();
       } catch (err) {
         console.warn('[AvgRate] reconcile notice:', err);
       }

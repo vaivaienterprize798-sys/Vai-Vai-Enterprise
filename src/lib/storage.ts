@@ -27,7 +27,7 @@ import {
 import { withComputedBalance, withComputedBalances, resolveInvoiceType, isPaymentVoucher } from './ledger';
 import { cloudDbService, auth, db, handleFirestoreError, OperationType, ensureCloudAccess, withTimeout, queuePendingWrites, flushPendingWrites, clearPendingIncrement, clearPendingWrite } from './firebase';
 import { collection, getDocs, getDoc, writeBatch, doc } from 'firebase/firestore';
-import { filterForDevice, stampForCloud, setDeviceRole } from './deviceRole';
+import { filterForDevice, stampForCloud, setDeviceRole, isMainDevice, getJoinedAt } from './deviceRole';
 
 const STORAGE_KEYS = {
   COMPANY: 'rsr_company_v2',
@@ -182,22 +182,59 @@ const toStockUnitQtyAndValue = (it: any, stockUnit: 'pcs' | 'kg'): { qty: number
   return { qty, value: val };
 };
 
+const getInvoiceTimestamp = (inv: Invoice): number => {
+  if (inv?.createdAt) {
+    const t = new Date(inv.createdAt).getTime();
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  if (inv?.date) {
+    const t = new Date(`${inv.date}T00:00:00.000Z`).getTime();
+    if (Number.isFinite(t) && t > 0) return t;
+  }
+  return 0;
+};
+
+const getLatestSalesTimestampForItem = (
+  stockItem: StockItem,
+  invoices: Invoice[]
+): number => {
+  const stockUnit: 'pcs' | 'kg' = stockItem?.unit === 'kg' ? 'kg' : 'pcs';
+  let latestSalesTs = 0;
+  for (const inv of invoices) {
+    if (!inv || inv.mode !== 'sales' || isPaymentVoucher(inv) || !Array.isArray(inv.items)) continue;
+    const invTime = getInvoiceTimestamp(inv);
+    if (invTime <= 0) continue;
+    if (
+      inv.items.some((it) => {
+        if (!matchInvoiceLineToStock(stockItem, it)) return false;
+        return toStockUnitQtyAndValue(it, stockUnit).qty > 0;
+      })
+    ) {
+      if (invTime > latestSalesTs) latestSalesTs = invTime;
+    }
+  }
+  return latestSalesTs;
+};
+
 /**
  * All-time weighted average purchase rate for a stock item, derived from the FULL
  * purchase invoice history: (sum of purchased qty * unit price) / (sum of purchased qty).
- * Sales never affect it and an empty stock never resets it. This is the single source
- * of truth for the average rate, so editing or deleting any invoice can never drift it.
+ * Sales invoices reset the rate baseline for the items they include, so pre-sale
+ * purchases are never pulled back in — even if a stock doc's stored rateResetAt was
+ * missing or cleared during sync.
  *
- * When a user explicitly sets a manual rate on a stock item (manualRate and rateUpdatedAt),
- * that manual rate + fixed manualBaseQty acts as the baseline, and any new purchase invoices
- * created AFTER rateUpdatedAt update the weighted average without sales ever shifting it.
- * Returns null when the item has no purchase records and no manual rate, so opening rates survive.
+ * When a user explicitly sets a manual rate on a stock item (manualRate and rateUpdatedAt)
+ * that is at or after the latest sales reset, that manual rate + fixed manualBaseQty acts
+ * as the baseline, and any new purchase invoices created AFTER rateUpdatedAt update the
+ * weighted average.
+ * Returns null when the item has no purchase records, no sales reset, and no manual rate,
+ * so opening rates survive.
  */
 export const computeEffectiveStockRate = (
   stockItem: StockItem,
   invoicesInput?: Invoice[]
 ): number | null => {
-  const rateResetAt = Number(stockItem?.rateResetAt || 0);
+  const storedResetAt = Number(stockItem?.rateResetAt || 0);
   const rateUpdatedAt = Number(stockItem?.rateUpdatedAt || 0);
   const manualRate =
     stockItem?.manualRate != null && Number(stockItem.manualRate) > 0
@@ -206,16 +243,18 @@ export const computeEffectiveStockRate = (
   const stockUnit: 'pcs' | 'kg' = stockItem?.unit === 'kg' ? 'kg' : 'pcs';
 
   const invoices = Array.isArray(invoicesInput) ? invoicesInput : storageService.getInvoices();
+  const latestSalesTs = getLatestSalesTimestampForItem(stockItem, invoices);
+  const effectiveResetAt = Math.max(storedResetAt, latestSalesTs);
 
-  // If user explicitly set a manual rate baseline (and it is newer than any processing reset):
-  if (manualRate !== null && rateUpdatedAt > 0 && rateUpdatedAt >= rateResetAt) {
+  // If user explicitly set a manual rate baseline (and it is newer than any sales reset):
+  if (manualRate !== null && rateUpdatedAt > 0 && rateUpdatedAt >= effectiveResetAt) {
     let postPurchaseQty = 0;
     let postPurchaseValue = 0;
     let postSalesQty = 0;
     for (const inv of invoices) {
       if (!inv || isPaymentVoucher(inv) || !Array.isArray(inv.items)) continue;
       if (inv.mode !== 'purchase' && inv.mode !== 'sales') continue;
-      const invTime = inv.createdAt ? new Date(inv.createdAt).getTime() : 0;
+      const invTime = getInvoiceTimestamp(inv);
       if (invTime <= rateUpdatedAt) continue; // Only count invoices created AFTER manual edit
       for (const it of inv.items) {
         if (!matchInvoiceLineToStock(stockItem, it)) continue;
@@ -229,7 +268,7 @@ export const computeEffectiveStockRate = (
         }
       }
     }
-    // If no new purchase invoices arrived after manual edit, user's manual rate is exact (sales never alter it)
+    // If no new purchase invoices arrived after manual edit, user's manual rate is exact
     if (postPurchaseQty <= 0) return manualRate;
     // Fixed baseline qty at the moment manual rate was set (or reconstructed invariant to sales)
     const baseQty =
@@ -241,14 +280,14 @@ export const computeEffectiveStockRate = (
     return cleanStockRate((baseQty * manualRate + postPurchaseValue) / totalQty);
   }
 
-  // If a processing challan reset this product's rate, only weight purchases created AFTER rateResetAt
-  if (rateResetAt > 0) {
+  // If a sales invoice or manual clear reset this product's rate, only weight purchases created AFTER effectiveResetAt
+  if (effectiveResetAt > 0) {
     let qty = 0;
     let value = 0;
     for (const inv of invoices) {
       if (!inv || inv.mode !== 'purchase' || isPaymentVoucher(inv) || !Array.isArray(inv.items)) continue;
-      const invTime = inv.createdAt ? new Date(inv.createdAt).getTime() : 0;
-      if (invTime <= rateResetAt) continue;
+      const invTime = getInvoiceTimestamp(inv);
+      if (invTime <= effectiveResetAt) continue;
       for (const it of inv.items) {
         if (!matchInvoiceLineToStock(stockItem, it)) continue;
         const converted = toStockUnitQtyAndValue(it, stockUnit);
@@ -452,7 +491,15 @@ export const storageService = {
     // A manual save sets the absolute quantity and rate, so drop any queued deltas / pending writes for it
     clearPendingIncrement('stock', itemWithAvg.id);
     clearPendingWrite('stock', itemWithAvg.id);
-    cloudDbService.saveDocument('stock', itemWithAvg).catch((err) => {
+    // Send explicit nulls for cleared optional fields so Firestore { merge: true } removes stale values
+    const cloudPayload: Record<string, any> = {
+      ...itemWithAvg,
+      manualRate: hasManualOverride ? itemWithAvg.manualRate : null,
+      rateUpdatedAt: hasManualOverride ? itemWithAvg.rateUpdatedAt : null,
+      manualBaseQty: hasManualOverride ? itemWithAvg.manualBaseQty : null,
+      rateResetAt: itemWithAvg.rateResetAt ? itemWithAvg.rateResetAt : null,
+    };
+    cloudDbService.saveDocument('stock', cloudPayload as StockItem).catch((err) => {
       console.warn('[Cloud Sync] Stock push note:', err);
     });
   },
@@ -568,7 +615,7 @@ export const storageService = {
             for (const other of allInvoices || []) {
               if (!other || other.id === invoice.id || isPaymentVoucher(other)) continue;
               if (other.mode !== 'sales') continue;
-              const otherTs = other.createdAt ? new Date(other.createdAt).getTime() : 0;
+              const otherTs = getInvoiceTimestamp(other);
               if (otherTs <= 0 || otherTs > saleTs) continue;
               if (Array.isArray(other.items) && other.items.some((x) => matchInvoiceLineToStock(stockItem, x))) {
                 if (otherTs > prevSaleTs) prevSaleTs = otherTs;
@@ -582,7 +629,9 @@ export const storageService = {
             rateResetAt: nextResetAt,
             lastUpdated,
           };
-          const restoredAvg = computeEffectiveStockRate(candidate);
+          const canRecomputeOnReverse =
+            isMainDevice() || (Number(nextResetAt || 0) > 0 && Number(nextResetAt || 0) >= getJoinedAt());
+          const restoredAvg = canRecomputeOnReverse ? computeEffectiveStockRate(candidate) : null;
           const newAvg = cleanStockRate(restoredAvg != null ? restoredAvg : oldAvg);
           const next: StockItem = {
             ...candidate,
@@ -598,11 +647,19 @@ export const storageService = {
         }
       }
 
-      // Purchase invoice: recompute weighted average from purchase history (respecting any prior sales rateResetAt)
+      // Purchase invoice: recompute weighted average from purchase history (respecting any prior sales rateResetAt).
+      // On secondary devices holding only partial invoice history, skip recomputation if prior purchases may predate joinedAt.
       let newAvg = oldAvg;
       if (isPurchase) {
-        const historyAvg = computeEffectiveStockRate({ ...stockItem, quantity: nextQty });
-        newAvg = cleanStockRate(historyAvg != null ? historyAvg : oldAvg);
+        const storedResetAt = Number(stockItem.rateResetAt || 0);
+        const canRecomputeFromHistory =
+          isMainDevice() ||
+          oldAvg <= 0 ||
+          (storedResetAt > 0 && storedResetAt >= getJoinedAt());
+        if (canRecomputeFromHistory) {
+          const historyAvg = computeEffectiveStockRate({ ...stockItem, quantity: nextQty });
+          newAvg = cleanStockRate(historyAvg != null ? historyAvg : oldAvg);
+        }
       }
       const next: StockItem = {
         ...stockItem,
@@ -622,21 +679,38 @@ export const storageService = {
   },
 
   // Permanent avg-rate guard: re-derive every stock item's average purchase rate from
-  // the full invoice history (or user-defined manual rate / processing reset baseline) and repair any drift.
+  // the full invoice history (or user-defined manual rate / sales reset baseline) and repair any drift.
+  // Runs only on the main device so secondary devices with partial invoice history never overwrite rates.
   reconcileStockAvgRates: (pushToCloud: boolean = true): number => {
+    if (!isMainDevice()) return 0;
     const stock = storageService.getStock();
+    const invoices = storageService.getInvoices();
     const fixed: StockItem[] = [];
     const updated = stock.map((item) => {
-      const hist = computeEffectiveStockRate(item);
-      if (hist == null) return item;
-      const cleanHist = cleanStockRate(hist);
+      const storedResetAt = Number(item?.rateResetAt || 0);
+      const latestSalesTs = getLatestSalesTimestampForItem(item, invoices);
+      const effectiveResetAt = Math.max(storedResetAt, latestSalesTs);
+      const hasStaleManual =
+        (item.manualRate !== undefined || item.rateUpdatedAt !== undefined || item.manualBaseQty !== undefined) &&
+        effectiveResetAt > Number(item.rateUpdatedAt || 0);
+      const needsResetAtSync = latestSalesTs > 0 && storedResetAt < latestSalesTs;
+
+      const hist = computeEffectiveStockRate(item, invoices);
+      if (hist == null && !hasStaleManual && !needsResetAtSync) return item;
+      const cleanHist = hist != null ? cleanStockRate(hist) : cleanStockRate(item.purchaseAvgRate ?? 0);
       const curAvg = cleanStockRate(item.purchaseAvgRate ?? 0);
       const curRate = cleanStockRate(item.purchaseRate ?? 0);
-      if (Math.abs(curAvg - cleanHist) <= 0.005 && Math.abs(curRate - cleanHist) <= 0.005) return item;
+      const rateDrifted = hist != null && (Math.abs(curAvg - cleanHist) > 0.005 || Math.abs(curRate - cleanHist) > 0.005);
+      if (!rateDrifted && !hasStaleManual && !needsResetAtSync) return item;
+
       const next: StockItem = {
         ...item,
         purchaseAvgRate: cleanHist,
         purchaseRate: cleanHist,
+        manualRate: hasStaleManual ? undefined : item.manualRate,
+        rateUpdatedAt: hasStaleManual ? undefined : item.rateUpdatedAt,
+        manualBaseQty: hasStaleManual ? undefined : item.manualBaseQty,
+        rateResetAt: effectiveResetAt > 0 ? effectiveResetAt : item.rateResetAt,
       };
       fixed.push(next);
       return next;

@@ -176,6 +176,17 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     const updated = [...items];
     const current = { ...updated[index], [field]: value };
 
+    // If user edits the product name after picking a preset, drop the stale preset code
+    // so it cannot silently move stock or pull avg rate from the previous product.
+    if (field === 'name' && current.code) {
+      const norm = (v?: string) => (v || '').trim().toLowerCase();
+      const targetName = norm(value);
+      const codeMatch = stock.find((s) => norm(s.code) === norm(current.code));
+      if (!codeMatch || (norm(codeMatch.nameBn) !== targetName && norm(codeMatch.nameEn) !== targetName)) {
+        current.code = '';
+      }
+    }
+
     const q = field === 'quantity' ? Number(value) : current.quantity;
     const r = field === 'unitPrice' ? Number(value) : current.unitPrice;
     const u = field === 'unit' ? value : current.unit;
@@ -246,13 +257,18 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   // Lookup in-stock quantity for an item (displayed in UI only, omitted from print)
   const getStockForItem = (it: InvoiceItem) => {
-    if (!it.code && !it.name) return null;
-    return stock.find(
-      (s) =>
-        (it.code && s.code.toLowerCase() === it.code.toLowerCase()) ||
-        s.nameBn.toLowerCase() === it.name.toLowerCase() ||
-        s.nameEn.toLowerCase() === it.name.toLowerCase()
-    );
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
+    const ic = norm(it.code);
+    const inm = norm(it.name);
+    if (!ic && !inm) return null;
+    if (ic) {
+      const byCode = stock.find((s) => norm(s.code) === ic);
+      if (byCode) return byCode;
+    }
+    if (inm) {
+      return stock.find((s) => norm(s.nameBn) === inm || norm(s.nameEn) === inm) || null;
+    }
+    return null;
   };
 
   // Keyboard Enter key navigation: Moves focus from cell to next cell; on last cell of row, adds/moves to next row!

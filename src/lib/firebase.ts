@@ -204,10 +204,12 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-// Run boot test connection
-testConnection().catch((err) => {
-  console.warn('[Firebase] Boot connection test ping note:', err);
-});
+// Run boot test connection (browser only so CLI/unit tests never hit live Firestore)
+if (typeof window !== 'undefined') {
+  testConnection().catch((err) => {
+    console.warn('[Firebase] Boot connection test ping note:', err);
+  });
+}
 
 // Cloud Sync Status Listener Helpers
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'error' | 'offline';

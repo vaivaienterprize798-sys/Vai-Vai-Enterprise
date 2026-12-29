@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { isPaymentVoucher, resolveInvoiceType } from './invoiceUtils';
+import { isPaymentVoucher, resolveInvoiceType } from './ledger';
 import seedData from '../seed-data.json';
 import type { Invoice } from '../types';
 

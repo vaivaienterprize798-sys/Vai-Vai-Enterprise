@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { beforeEach, describe, expect, it, mock } from 'bun:test';
 import seedData from '../seed-data.json';
 import type { Invoice, StockItem } from '../types';
 
@@ -20,6 +20,41 @@ if (typeof globalThis.localStorage === 'undefined') {
   });
 }
 
+// Never let unit tests connect or write to the live production Firestore database
+const noopAsync = async () => {};
+const noop = () => {};
+mock.module('./firebase', () => ({
+  cloudDbService: {
+    saveDocument: noopAsync,
+    deleteDocument: noopAsync,
+    saveCompany: noopAsync,
+    incrementStockQuantity: noopAsync,
+    reorderStockSortOrders: noopAsync,
+    getCollectionDocs: async () => [],
+    subscribeToCollection: () => noop,
+    onAuthChanged: () => noop,
+  },
+  auth: { currentUser: null },
+  db: {},
+  OperationType: {
+    CREATE: 'create',
+    UPDATE: 'update',
+    DELETE: 'delete',
+    LIST: 'list',
+    GET: 'get',
+    WRITE: 'write',
+  },
+  handleFirestoreError: (err: unknown) => {
+    throw err;
+  },
+  ensureCloudAccess: async () => false,
+  withTimeout: <T>(p: Promise<T>) => p,
+  queuePendingWrites: noop,
+  flushPendingWrites: noopAsync,
+  clearPendingIncrement: noop,
+  clearPendingWrite: noop,
+}));
+
 const {
   computeEffectiveStockRate,
   computeAllTimeAvgRateForItem,
@@ -27,6 +62,7 @@ const {
   cleanStockQty,
   cleanStockRate,
 } = await import('./storage');
+const { setDeviceRole } = await import('./deviceRole');
 
 const makeStockItem = (overrides: Partial<StockItem> = {}): StockItem => ({
   id: 'stk-test-1',
@@ -71,21 +107,83 @@ describe('stock weighted average rate & quantity calculations', () => {
     localStorage.setItem('rsr_invoices_v1', '[]');
     localStorage.setItem('rsr_stock_v1', '[]');
     localStorage.setItem('rsr_parties_v1', '[]');
+    setDeviceRole('main');
   });
 
-  it('matches all seed-data stock items with purchase history to computeAllTimeAvgRateForItem', () => {
+  it('matches seed-data items without sales to seed avgRate and resets items with sales to post-sale avgRate', () => {
     const stock = (seedData as { stock: StockItem[] }).stock;
     const invoices = (seedData as { invoices: Invoice[] }).invoices;
+    const norm = (v?: string) => (v || '').trim().toLowerCase();
 
-    let checked = 0;
+    const hasSaleFor = (item: StockItem) => {
+      const c = norm(item.code);
+      const bn = norm(item.nameBn);
+      const en = norm(item.nameEn);
+      return invoices.some(
+        (inv) =>
+          inv &&
+          inv.mode === 'sales' &&
+          Array.isArray(inv.items) &&
+          inv.items.some((it) => {
+            if ((Number(it.quantity) || 0) <= 0) return false;
+            const ic = norm(it.code);
+            const inm = norm(it.name);
+            if (c && ic) return ic === c;
+            return !!inm && ((!!bn && inm === bn) || (!!en && inm === en));
+          })
+      );
+    };
+
+    let checkedNoSale = 0;
+    let checkedWithSale = 0;
     for (const item of stock) {
       const computed = computeAllTimeAvgRateForItem(item, invoices);
-      if (computed !== null) {
-        checked++;
+      if (computed === null) continue;
+      if (hasSaleFor(item)) {
+        checkedWithSale++;
+        // Compute independent post-sale weighted avg
+        let latestSaleTs = 0;
+        for (const inv of invoices) {
+          if (!inv || inv.mode !== 'sales' || !Array.isArray(inv.items)) continue;
+          const ts = inv.createdAt ? new Date(inv.createdAt).getTime() : 0;
+          const matched = inv.items.some((it) => {
+            if ((Number(it.quantity) || 0) <= 0) return false;
+            const ic = norm(it.code);
+            const inm = norm(it.name);
+            return norm(item.code) && ic ? ic === norm(item.code) : !!inm && (inm === norm(item.nameBn) || inm === norm(item.nameEn));
+          });
+          if (matched && ts > latestSaleTs) latestSaleTs = ts;
+        }
+        let qty = 0;
+        let val = 0;
+        for (const inv of invoices) {
+          if (!inv || inv.mode !== 'purchase' || !Array.isArray(inv.items)) continue;
+          const ts = inv.createdAt ? new Date(inv.createdAt).getTime() : 0;
+          if (ts <= latestSaleTs) continue;
+          for (const it of inv.items) {
+            const ic = norm(it.code);
+            const inm = norm(it.name);
+            const matched = norm(item.code) && ic ? ic === norm(item.code) : !!inm && (inm === norm(item.nameBn) || inm === norm(item.nameEn));
+            if (!matched) continue;
+            const q = Number(it.quantity) || 0;
+            if (q <= 0) continue;
+            const isGmToKg = (it.unit || '').trim().toLowerCase() === 'gm' && item.unit === 'kg';
+            const qStock = isGmToKg ? cleanStockQty(q / 1000) : cleanStockQty(q);
+            const p = Number(it.unitPrice) || 0;
+            const v = p > 0 ? (isGmToKg && it.rateBasis !== 'per_gm' ? (q / 1000) * p : q * p) : Number(it.total) || 0;
+            qty = cleanStockQty(qty + qStock);
+            val += v;
+          }
+        }
+        const expected = qty > 0 ? cleanStockRate(val / qty) : 0;
+        expect(computed).toBe(expected);
+      } else {
+        checkedNoSale++;
         expect(cleanStockRate(item.purchaseAvgRate ?? item.purchaseRate)).toBe(computed);
       }
     }
-    expect(checked).toBeGreaterThan(10);
+    expect(checkedNoSale).toBeGreaterThan(10);
+    expect(checkedWithSale).toBeGreaterThan(5);
   });
 
   it('computes weighted average across purchases, clears rate on sales, and recalculates on subsequent purchases', () => {
@@ -488,6 +586,102 @@ describe('stock weighted average rate & quantity calculations', () => {
     expect(stockA.rateResetAt).toBeUndefined();
     // (10*3000 + 20*2200 + 10*2400) / 40 = 98000 / 40 = 2450
     expect(stockA.purchaseAvgRate).toBe(2450);
+  });
+
+  it('ignores pre-sale purchases and stale manualRate even when rateResetAt is missing from stock doc', () => {
+    const prePurchase = makeInvoice({
+      id: 'rp-1',
+      invoiceNo: 'RSR-PUR-801',
+      mode: 'purchase',
+      items: [{ id: 'rl1', code: 'COD-801', name: 'Test Board', unit: 'pcs', quantity: 10, unitPrice: 100, total: 1000 }],
+      subtotal: 1000,
+      netInvoiceAmount: 1000,
+      totalAmount: 1000,
+      createdAt: '2026-12-01T10:00:00.000Z',
+    });
+    const saleInv = makeInvoice({
+      id: 'rs-1',
+      invoiceNo: 'VVT-PROC-801',
+      type: 'processing',
+      mode: 'sales',
+      items: [{ id: 'rl2', code: 'COD-801', name: 'Test Board', unit: 'pcs', quantity: 10, unitPrice: 100, total: 1000 }],
+      subtotal: 1000,
+      netInvoiceAmount: 1000,
+      totalAmount: 1000,
+      createdAt: '2026-12-05T10:00:00.000Z',
+    });
+    const staleStock = makeStockItem({
+      id: 'stk-stale-1',
+      code: 'COD-801',
+      quantity: 0,
+      purchaseRate: 100,
+      purchaseAvgRate: 100,
+      manualRate: 100,
+      rateUpdatedAt: new Date('2026-12-02T10:00:00.000Z').getTime(),
+      manualBaseQty: 10,
+      rateResetAt: undefined, // lost or never set in cloud
+    });
+
+    localStorage.setItem('rsr_invoices_v1', JSON.stringify([prePurchase, saleInv]));
+    localStorage.setItem('rsr_stock_v1', JSON.stringify([staleStock]));
+
+    expect(computeEffectiveStockRate(staleStock)).toBe(0);
+
+    const fixedCount = storageService.reconcileStockAvgRates(false);
+    expect(fixedCount).toBe(1);
+    const repaired = storageService.getStock().find((s) => s.id === staleStock.id)!;
+    expect(repaired.purchaseAvgRate).toBe(0);
+    expect(repaired.purchaseRate).toBe(0);
+    expect(repaired.manualRate).toBeUndefined();
+    expect(repaired.rateUpdatedAt).toBeUndefined();
+    expect(repaired.manualBaseQty).toBeUndefined();
+    expect(repaired.rateResetAt).toBe(new Date('2026-12-05T10:00:00.000Z').getTime());
+
+    // Now add a post-sale purchase at 250 -> must be 250 (not blended with pre-sale 100)
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'rp-2',
+        invoiceNo: 'RSR-PUR-802',
+        mode: 'purchase',
+        items: [{ id: 'rl3', code: 'COD-801', name: 'Test Board', unit: 'pcs', quantity: 5, unitPrice: 250, total: 1250 }],
+        subtotal: 1250,
+        netInvoiceAmount: 1250,
+        totalAmount: 1250,
+        createdAt: '2026-12-06T10:00:00.000Z',
+      })
+    );
+    const afterPurchase = storageService.getStock().find((s) => s.id === staleStock.id)!;
+    expect(afterPurchase.purchaseAvgRate).toBe(250);
+  });
+
+  it('does not overwrite stock avg rates on secondary devices with partial invoice history', () => {
+    const stockItem = makeStockItem({
+      id: 'stk-sec-1',
+      code: 'AND-802',
+      quantity: 20,
+      purchaseRate: 1500,
+      purchaseAvgRate: 1500,
+    });
+    const partialPurchase = makeInvoice({
+      id: 'sec-p1',
+      invoiceNo: 'RSR-PUR-850',
+      mode: 'purchase',
+      items: [{ id: 'sp1', code: 'AND-802', name: 'Test Board', unit: 'pcs', quantity: 2, unitPrice: 2000, total: 4000 }],
+      subtotal: 4000,
+      netInvoiceAmount: 4000,
+      totalAmount: 4000,
+      createdAt: '2026-12-10T10:00:00.000Z',
+    });
+
+    localStorage.setItem('rsr_stock_v1', JSON.stringify([stockItem]));
+    localStorage.setItem('rsr_invoices_v1', JSON.stringify([partialPurchase]));
+    setDeviceRole('secondary');
+
+    const fixedCount = storageService.reconcileStockAvgRates(false);
+    expect(fixedCount).toBe(0);
+    const untouched = storageService.getStock().find((s) => s.id === stockItem.id)!;
+    expect(untouched.purchaseAvgRate).toBe(1500);
+    expect(untouched.purchaseRate).toBe(1500);
   });
 });
 
