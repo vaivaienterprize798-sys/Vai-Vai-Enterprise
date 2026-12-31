@@ -8,7 +8,9 @@ import { storageService } from './storage';
  */
 export function computeStaffPayroll(stf: Staff, attendance: AttendanceRecord[], month: string) {
   const isOffice = stf.category === 'office';
-  const records = (attendance || []).filter((a) => a.staffId === stf.id && a.date && a.date.startsWith(month));
+  const records = (attendance || [])
+    .filter((a) => a.staffId === stf.id && a.date && a.date.startsWith(month))
+    .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.inTime || '').localeCompare(b.inTime || ''));
   const baseSalary = Number(stf.baseSalary || 0);
   const daysBase = isOffice ? 30 : 26;
   const dailyRate = Math.round(baseSalary / daysBase);
@@ -20,9 +22,10 @@ export function computeStaffPayroll(stf: Staff, attendance: AttendanceRecord[], 
 
   // Total paid days: worked presence + approved paid leave / weekly holiday
   const paidDays = presentDays + leaveDays;
-  // If staff has fewer paid/present days than the monthly base (26 for processing, 30 for office),
-  // missing days are automatically deducted as absent days.
-  const absentDays = Math.max(0, daysBase - paidDays);
+  const explicitAbsentDays = records.filter((a) => a.status === 'absent').length;
+  // Always count every explicitly marked absent day (even in 27/31-day months where logged
+  // days exceed daysBase), while still deducting missing days below the monthly base.
+  const absentDays = Math.max(explicitAbsentDays, Math.max(0, daysBase - paidDays));
 
   const lateDays = isOffice ? 0 : records.filter((a) => a.status === 'late').length;
   const totalLateMinutes = isOffice ? 0 : records.reduce((s, a) => s + (Number(a.lateMinutes) || 0), 0);

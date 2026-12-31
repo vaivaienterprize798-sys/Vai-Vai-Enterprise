@@ -261,8 +261,10 @@ export const computeEffectiveStockRate = (
         const { qty, value } = toStockUnitQtyAndValue(it, stockUnit);
         if (qty <= 0) continue;
         if (inv.mode === 'purchase') {
-          postPurchaseQty = cleanStockQty(postPurchaseQty + qty);
-          postPurchaseValue += value;
+          if (value > 0) {
+            postPurchaseQty = cleanStockQty(postPurchaseQty + qty);
+            postPurchaseValue += value;
+          }
         } else {
           postSalesQty = cleanStockQty(postSalesQty + qty);
         }
@@ -291,7 +293,7 @@ export const computeEffectiveStockRate = (
       for (const it of inv.items) {
         if (!matchInvoiceLineToStock(stockItem, it)) continue;
         const converted = toStockUnitQtyAndValue(it, stockUnit);
-        if (converted.qty <= 0) continue;
+        if (converted.qty <= 0 || converted.value <= 0) continue;
         qty = cleanStockQty(qty + converted.qty);
         value += converted.value;
       }
@@ -308,7 +310,7 @@ export const computeEffectiveStockRate = (
     for (const it of inv.items) {
       if (!matchInvoiceLineToStock(stockItem, it)) continue;
       const converted = toStockUnitQtyAndValue(it, stockUnit);
-      if (converted.qty <= 0) continue;
+      if (converted.qty <= 0 || converted.value <= 0) continue;
       qty = cleanStockQty(qty + converted.qty);
       value += converted.value;
     }

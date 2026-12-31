@@ -708,11 +708,13 @@ export const PayrollPanel: React.FC<PayrollPanelProps> = ({
 
   // Filtered attendance for daily logs table
   const filteredAttendance = useMemo(() => {
-    return attendance.filter((a) => {
-      const matchDate = !selectedDate || a.date === selectedDate;
-      const matchCat = categoryFilter === 'all' || a.category === categoryFilter;
-      return matchDate && matchCat;
-    });
+    return attendance
+      .filter((a) => {
+        const matchDate = !selectedDate || a.date === selectedDate;
+        const matchCat = categoryFilter === 'all' || a.category === categoryFilter;
+        return matchDate && matchCat;
+      })
+      .sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.staffName || '').localeCompare(b.staffName || ''));
   }, [attendance, selectedDate, categoryFilter]);
 
   return (

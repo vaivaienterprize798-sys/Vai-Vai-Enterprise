@@ -683,5 +683,62 @@ describe('stock weighted average rate & quantity calculations', () => {
     expect(untouched.purchaseAvgRate).toBe(1500);
     expect(untouched.purchaseRate).toBe(1500);
   });
+
+  it('adds quantity for zero-price Office purchase lines without diluting purchaseAvgRate', () => {
+    const item = makeStockItem({
+      id: 'stk-zero-price-1',
+      code: 'AND-042T',
+      quantity: 0,
+      purchaseRate: 0,
+      purchaseAvgRate: 0,
+    });
+    storageService.saveStockItem(item);
+
+    // 2 pcs @ 2800 = 5600
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'zp-1',
+        invoiceNo: 'RSR-PUR-901',
+        mode: 'purchase',
+        items: [{ id: 'z1', code: 'AND-042T', name: 'Test Board', unit: 'pcs', quantity: 2, unitPrice: 2800, total: 5600 }],
+        subtotal: 5600,
+        netInvoiceAmount: 5600,
+        totalAmount: 5600,
+        createdAt: '2026-12-29T06:00:00.000Z',
+      })
+    );
+    // 1 pcs @ 0 (Office adjustment) -> qty becomes 3, avg must STAY 2800 (NOT 1866.67!)
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'zp-2',
+        invoiceNo: 'RSR-PUR-902',
+        mode: 'purchase',
+        partyName: 'Office',
+        items: [{ id: 'z2', code: 'AND-042T', name: 'Test Board', unit: 'pcs', quantity: 1, unitPrice: 0, total: 0 }],
+        subtotal: 0,
+        netInvoiceAmount: 0,
+        totalAmount: 0,
+        createdAt: '2026-12-29T11:00:00.000Z',
+      })
+    );
+    // 71 pcs @ 2900 = 205900 -> qty = 74, avg = (5600 + 205900) / 73 = 2897.26 (NOT / 74!)
+    storageService.saveInvoice(
+      makeInvoice({
+        id: 'zp-3',
+        invoiceNo: 'RSR-PUR-903',
+        mode: 'purchase',
+        items: [{ id: 'z3', code: 'AND-042T', name: 'Test Board', unit: 'pcs', quantity: 71, unitPrice: 2900, total: 205900 }],
+        subtotal: 205900,
+        netInvoiceAmount: 205900,
+        totalAmount: 205900,
+        createdAt: '2026-12-29T13:00:00.000Z',
+      })
+    );
+
+    const updated = storageService.getStock().find((s) => s.id === item.id)!;
+    expect(updated.quantity).toBe(74);
+    expect(updated.purchaseAvgRate).toBe(2897.26);
+    expect(updated.purchaseRate).toBe(2897.26);
+  });
 });
 

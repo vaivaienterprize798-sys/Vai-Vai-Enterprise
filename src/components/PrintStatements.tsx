@@ -1737,7 +1737,8 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                             <th className="py-2 px-2 border-r border-slate-700 text-right w-20 sticky top-0 text-white font-bold">{lang === 'bn' ? 'ওটি টাকা' : 'OT (60x)'}</th>
                             <th className="py-2 px-2 border-r border-slate-700 text-right w-24 sticky top-0 text-white font-bold">{lang === 'bn' ? 'অগ্রিম ও কর্তন' : 'Adv / Ded'}</th>
                             <th className="py-2 px-2 border-r border-slate-700 text-right w-24 sticky top-0 text-white font-bold">{t.netSalary}</th>
-                            <th className="py-2 px-2 text-center w-24 sticky top-0 text-white font-bold">{lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}</th>
+                            <th className="py-2 px-2 border-r border-slate-700 text-center w-20 sticky top-0 text-white font-bold">{lang === 'bn' ? 'স্ট্যাটাস' : 'Status'}</th>
+                            <th className="py-2 px-2 text-center w-28 sticky top-0 text-white font-bold">{lang === 'bn' ? 'স্বাক্ষর' : 'Signature'}</th>
                           </tr>
                         </thead>
                       <tbody>
@@ -1787,7 +1788,7 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                               <td className={`py-1.5 px-2 border-r border-purple-100 text-right font-mono font-black text-[13px] ${stf.net < 0 ? 'text-rose-700' : 'text-purple-950'}`}>
                                 {stf.net < 0 ? `-${formatCurrency(Math.abs(stf.net), lang)}` : formatCurrency(stf.net, lang)}
                               </td>
-                              <td className="py-1.5 px-2 text-center">
+                              <td className="py-1.5 px-2 border-r border-purple-100 text-center">
                                 <span
                                   className={`inline-block px-2.5 py-0.5 rounded-lg text-[10px] font-black ${
                                     stf.paymentStatus === 'Paid'
@@ -1799,6 +1800,9 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                                     ? lang === 'bn' ? '✓ Paid' : '✓ Paid'
                                     : lang === 'bn' ? '⏳ Unpaid' : '⏳ Unpaid'}
                                 </span>
+                              </td>
+                              <td className="py-1.5 px-2 h-10 align-bottom">
+                                <div className="border-b border-dotted border-slate-400 w-full mb-1"></div>
                               </td>
                             </tr>
                           );
@@ -1834,12 +1838,13 @@ export const PrintStatements: React.FC<PrintStatementsProps> = ({
                           <td className="py-1.5 px-2 text-right font-mono text-purple-950 font-black border-r border-purple-300 text-sm">
                             {totalPayroll < 0 ? `-${formatCurrency(Math.abs(totalPayroll), lang)}` : formatCurrency(totalPayroll, lang)}
                           </td>
-                          <td className="py-1.5 px-2 text-center text-[10px] font-mono text-purple-900 font-bold">
+                          <td className="py-1.5 px-2 border-r border-purple-300 text-center text-[10px] font-mono text-purple-900 font-bold">
                             {paidCount}P / {unpaidCount}U
                           </td>
+                          <td className="py-1.5 px-2"></td>
                         </tr>
                         <tr className="bg-slate-900 text-white text-[11px] font-bold">
-                          <td colSpan={9} className="py-2 px-3">
+                          <td colSpan={10} className="py-2 px-3">
                             <div className="flex flex-wrap items-center justify-between gap-2 font-mono">
                               <span className="text-indigo-200">
                                 {lang === 'bn' ? 'মোট মাসিক মূল বেতন ও ওটি (Gross Salary):' : 'Total Gross Salary (Base + OT):'}{' '}
